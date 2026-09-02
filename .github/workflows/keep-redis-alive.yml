@@ -1,0 +1,44 @@
+name: Keep Redis Cloud Alive
+
+on:
+  schedule:
+    # Runs at 00:00 UTC every day (keeps free tier Redis Cloud databases active)
+    - cron: '0 0 * * *'
+  workflow_dispatch: # Allows manual trigger
+
+jobs:
+  ping-redis:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Redis
+        env:
+          REDIS_HOST: ${{ secrets.REDIS_HOST }}
+          REDIS_PORT: ${{ secrets.REDIS_PORT }}
+          REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
+        run: |
+          pip install redis
+          python -c "
+          import os
+          import sys
+          import redis
+          
+          host = os.environ.get('REDIS_HOST')
+          
+          if not host:
+              print('REDIS_HOST is missing. Please set REDIS_HOST, REDIS_PORT, and REDIS_PASSWORD in GitHub repository secrets.')
+              sys.exit(1)
+              
+          port = int(os.environ.get('REDIS_PORT', 17000))
+          password = os.environ.get('REDIS_PASSWORD')
+          
+          print(f'Pinging Redis Cloud at {host}:{port}...')
+          try:
+              r = redis.Redis(host=host, port=port, password=password, decode_responses=True)
+              r.ping()
+              r.set('keep_alive', 'ping')
+              val = r.get('keep_alive')
+              print(f'Redis PING successful! Read back: {val}')
+          except Exception as e:
+              print(f'Error pinging Redis: {e}')
+              sys.exit(1)
+          "
