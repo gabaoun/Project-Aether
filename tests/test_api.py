@@ -112,3 +112,19 @@ def test_get_job_status(mock_db):
     assert response.status_code == 200
     assert response.json()["status"] == "COMPLETED"
     assert response.json()["id"] == job_id
+
+
+def test_get_job_status_malformed_id_is_422_not_500(mock_db):
+    """Regression: a non-UUID job id reached the UUID column and surfaced as a 500."""
+    response = client.get("/jobs/not-a-uuid")
+
+    assert response.status_code == 422
+    mock_db.query.assert_not_called()
+
+
+def test_get_job_status_unknown_id_is_404(mock_db):
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+
+    response = client.get(f"/jobs/{uuid.uuid4()}")
+
+    assert response.status_code == 404

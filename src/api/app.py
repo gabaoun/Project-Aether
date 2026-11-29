@@ -1,5 +1,6 @@
 import os
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -154,7 +155,7 @@ async def ingest_docs(
         raise HTTPException(status_code=500, detail="Failed to trigger ingestion.")
 
 @app.get("/jobs/{job_id}", response_model=JobStatusResponse)
-async def get_job_status(job_id: str, db: Session = Depends(get_db)):
+async def get_job_status(job_id: uuid.UUID, db: Session = Depends(get_db)):
     """
     Check the status of an ingestion job.
     """
