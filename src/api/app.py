@@ -33,16 +33,21 @@ _RATE_LIMIT_MAX_TRACKED = 5000
 
 
 def _client_key(request: Request) -> str:
+    # The client controls the leftmost X-Forwarded-For entries; the rightmost one is
+    # appended by the trusted reverse proxy (Render), so it is the only one to rely on.
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        return forwarded.split(",")[-1].strip()
     return request.client.host if request.client else "unknown"
 
 
 def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_seconds: float = 60.0) -> None:
     # Bound memory under a spoofed-IP flood rather than let the dict grow forever.
     if len(_RATE_LIMIT_BUCKETS) > _RATE_LIMIT_MAX_TRACKED:
-        _RATE_LIMIT_BUCKETS.clear()
+        # Drop only the oldest windows instead of resetting everyone's limit at once.
+        oldest = sorted(_RATE_LIMIT_BUCKETS, key=lambda k: _RATE_LIMIT_BUCKETS[k][0])
+        for stale in oldest[: len(oldest) // 2]:
+            del _RATE_LIMIT_BUCKETS[stale]
 
     key = f"{bucket}:{_client_key(request)}"
     now = time.monotonic()
@@ -133,6 +138,9 @@ async def ingest_docs(
     """
     Trigger document ingestion as a background job.
     """
+    if not settings.admin_token and not settings.debug:
+        # Fail closed: an unset token must not leave ingestion open to the internet.
+        raise HTTPException(status_code=503, detail="Ingestion disabled: ADMIN_TOKEN is not configured.")
     if settings.admin_token and x_admin_token != settings.admin_token:
         raise HTTPException(status_code=401, detail="Unauthorized.")
     _enforce_rate_limit(request, "ingest", limit=3, window_seconds=3600)
@@ -191,7 +199,8 @@ async def query_docs(request: Request, body: QueryRequest):
             source_nodes=sources
         )
     except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
-        logger.error(f"Query failed: {body.query} - Error: {e}")
+        # Log the length, not the text: queries can contain personal data.
+        logger.error(f"Query failed (query length {len(body.query)}): {e}")
         detail = str(e) if settings.debug else "An error occurred during query processing."
         raise HTTPException(status_code=500, detail=detail)
 

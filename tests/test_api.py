@@ -128,3 +128,18 @@ def test_get_job_status_unknown_id_is_404(mock_db):
     response = client.get(f"/jobs/{uuid.uuid4()}")
 
     assert response.status_code == 404
+
+
+def test_ingest_fails_closed_without_admin_token(mocker):
+    mocker.patch("src.api.app.settings.admin_token", "")
+    mocker.patch("src.api.app.settings.debug", False)
+    response = client.post("/ingest")
+    assert response.status_code == 503
+
+
+def test_rate_limit_key_uses_rightmost_forwarded_hop():
+    from starlette.requests import Request
+
+    from src.api.app import _client_key
+    scope = {"type": "http", "headers": [(b"x-forwarded-for", b"6.6.6.6, 203.0.113.9")], "client": ("10.0.0.1", 1)}
+    assert _client_key(Request(scope)) == "203.0.113.9"

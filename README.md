@@ -23,14 +23,14 @@ Event-driven **Retrieval-Augmented Generation (RAG)** search engine built on Pyt
 
 ## 🚀 Quickstart
 
-Run the entire RAG pipeline locally in seconds using Docker:
+Run the stack locally with Docker. The retrieval path needs your own Chroma Cloud and Groq credentials in `.env` (see Configuration); without them the API starts but queries fail:
 
 ```bash
 git clone https://github.com/gabaoun/Project-Aether.git
 cd Project-Aether
 docker-compose up -d
 ```
-*The API will be instantly available at `http://localhost:8000/docs`.*
+*The API docs are served at `http://localhost:8000/docs`.*
 
 ## Key Capabilities
 
@@ -82,7 +82,7 @@ graph TD
     D --> E["Chroma Cloud<br/>(dense + sparse)"]
     E --> F["Retrieval Workflow<br/>(HyDE, rerank, refine loop)"]
 
-    Q["Query (API/CLI)"] --> G["Semantic Cache (Redis)"]
+    Q["Query (API/CLI)"] --> G["Response Cache (Redis, exact match)"]
     G --> H["Relevance judgment"]
     H --> F
     F --> I["Groq answer (+ sources)"]
@@ -92,7 +92,7 @@ graph TD
 
 ```mermaid
 flowchart TD
-    A["query"] --> B{"semantic cache lookup<br/>similarity ≥ 0.85"}
+    A["query"] --> B{"response cache lookup<br/>exact match on query text"}
     B -->|hit| Z["cached answer"]
     B -->|miss| C["HyDE: generate hypothetical document → embed"]
     C --> D["hybrid vector search<br/>dense + sparse, RRF fusion"]
@@ -103,15 +103,9 @@ flowchart TD
     G --> H["answer<br/>(+ cache for future identical queries)"]
 ```
 
-### Benchmarks & Performance Metrics
+### Benchmarks
 
-| Execution Path | Average Latency | Token Cost / Query | MRR@5 Precision |
-| :--- | :--- | :--- | :--- |
-| **Cache Hit (Redis)** | **< 5 ms** | **$0.00** | 1.00 |
-| **Standard Retrieval (Dense + Sparse)** | **~420 ms** | ~$0.0003 | 0.84 |
-| **HyDE + GraphRAG + PEFT Reranker** | **~810 ms** | ~$0.0007 | **0.95** |
-
-*Note: Caching completely bypasses LLM call latencies for identical queries, saving up to 98% in API costs during high-throughput workloads.*
+There are no published benchmark numbers yet. Latency, cost and retrieval-quality (MRR) figures were removed from this README because the repository has no evaluation harness that reproduces them; see the Roadmap item "Evaluation harness". The only measured number in this project is the memory footprint below.
 
 ### Memory Footprint (Render Free Tier)
 
@@ -251,7 +245,7 @@ Copy `.env.example` to `.env` and adjust for your environment.
 | `CHROMA_TENANT`             | *(required)*               | Chroma Cloud tenant ID.                              |
 | `CHROMA_DATABASE`           | `RAGabaoun`                | Chroma Cloud database name.                          |
 | `CHROMA_COLLECTION`         | `project_aether_docs`      | Vector collection name (dense + sparse config).      |
-| `REDIS_HOST`                | `localhost`                | Redis host for the semantic cache.                   |
+| `REDIS_HOST`                | `localhost`                | Redis host for the response cache.                     |
 | `REDIS_PORT`                | `6379`                     | Redis port.                                          |
 | `REDIS_PASSWORD`            | *(none)*                   | Redis auth password (required by managed providers like Upstash). |
 | `REDIS_SSL`                 | `false`                    | Enable TLS (required by most managed Redis providers). |
