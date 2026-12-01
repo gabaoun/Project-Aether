@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from src.config.settings import settings
 
@@ -9,7 +9,7 @@ class JSONFormatter(logging.Formatter):
     """Custom JSON formatter for structured logging."""
     def format(self, record: logging.LogRecord) -> str:
         log_obj = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "message": record.getMessage(),
             "module": record.module,
