@@ -22,6 +22,7 @@ from src.services.neo4j import Neo4jService
 from src.services.redis import SemanticCache
 from src.utils.logger import logger
 from src.utils.sanitize import strip_unsourced_links
+from src.utils.timing import stage_timer
 from src.utils.token_counter import TokenCounter
 
 
@@ -73,8 +74,9 @@ class RetrievalWorkflow(Workflow):
             return None
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
-    async def _call_llm_with_retry(self, prompt: str):
-        response = await self.llm.acomplete(prompt)
+    async def _call_llm_with_retry(self, prompt: str, stage: str = "llm_call"):
+        with stage_timer(stage):
+            response = await self.llm.acomplete(prompt)
         self.token_counter.log_cost("RetrievalLLM", prompt, response.text)
         return response
 
@@ -105,7 +107,7 @@ class RetrievalWorkflow(Workflow):
         else:
             hyde_prompt = f"Write a hypothetical document that would answer the following question: {query_str}"
         try:
-            hyde_doc = await self._call_llm_with_retry(hyde_prompt)
+            hyde_doc = await self._call_llm_with_retry(hyde_prompt, stage="hyde_llm")
             custom_embeddings = [query_str, hyde_doc.text]
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"[RETRIEVAL] Error generating HyDE: {e}")
@@ -119,7 +121,9 @@ class RetrievalWorkflow(Workflow):
         ctx.write_event_to_stream(StreamingStatusEvent(status="Retrieving context from Chroma Cloud..."))
 
         # Using Chroma Cloud Hybrid Search
-        results = await self.chroma_service.hybrid_search(ev.query_bundle.query_str, n_results=20)
+        with stage_timer("vector_search") as fields:
+            results = await self.chroma_service.hybrid_search(ev.query_bundle.query_str, n_results=20)
+            fields["results"] = len(results)
 
         from llama_index.core.schema import TextNode
         vector_nodes = []
@@ -138,7 +142,8 @@ class RetrievalWorkflow(Workflow):
 
         if self.neo4j_service.is_enabled():
             ctx.write_event_to_stream(StreamingStatusEvent(status="Retrieving graph context from Neo4j..."))
-            graph_nodes = await self.neo4j_service.retrieve(ev.query_bundle.query_str, llm=self.llm)
+            with stage_timer("graph_retrieval"):
+                graph_nodes = await self.neo4j_service.retrieve(ev.query_bundle.query_str, llm=self.llm)
 
             seen_ids = {n.node.node_id for n in vector_nodes if hasattr(n, "node") and hasattr(n.node, "node_id")}
             seen_texts = {n.get_content() for n in vector_nodes if hasattr(n, "get_content")}
@@ -171,7 +176,7 @@ class RetrievalWorkflow(Workflow):
         )
         
         try:
-            response = await self._call_llm_with_retry(judge_prompt)
+            response = await self._call_llm_with_retry(judge_prompt, stage="relevance_judge_llm")
             is_relevant = "YES" in response.text.upper()
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"[RETRIEVAL] Error judging relevance: {e}")
@@ -181,7 +186,7 @@ class RetrievalWorkflow(Workflow):
             ctx.write_event_to_stream(StreamingStatusEvent(status="Refining query..."))
             refine_prompt = f"Rewrite the query '{ev.query_bundle.query_str}' to be more specific for better search results."
             try:
-                new_query_resp = await self._call_llm_with_retry(refine_prompt)
+                new_query_resp = await self._call_llm_with_retry(refine_prompt, stage="query_refine_llm")
                 new_bundle = QueryBundle(query_str=new_query_resp.text)
                 return QueryTransformedEvent(query_bundle=new_bundle, loops=ev.loops + 1)
             except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
@@ -197,7 +202,8 @@ class RetrievalWorkflow(Workflow):
         try:
             if self.reranker:
                 ctx.write_event_to_stream(StreamingStatusEvent(status="Reranking results..."))
-                reranked_nodes = self.reranker.postprocess_nodes(ev.nodes, query_bundle=ev.query_bundle)
+                with stage_timer("rerank", candidates=len(ev.nodes)):
+                    reranked_nodes = self.reranker.postprocess_nodes(ev.nodes, query_bundle=ev.query_bundle)
                 final_nodes = self.reorder.postprocess_nodes(reranked_nodes)
             else:
                 final_nodes = self.reorder.postprocess_nodes(ev.nodes)
@@ -243,7 +249,7 @@ class RetrievalWorkflow(Workflow):
             final_prompt = f"{format_instructions}Context:\n{context_str}\n\nQuestion: {ev.query_bundle.query_str}\n\nAnswer:"
         
         try:
-            response = await self._call_llm_with_retry(final_prompt)
+            response = await self._call_llm_with_retry(final_prompt, stage="answer_llm")
             answer = strip_unsourced_links(response.text, context_str)
             self.cache.set_cache(ev.query_bundle.query_str, answer)
             return StopEvent(result={"answer": answer, "source_nodes": final_nodes, "from_cache": False})

@@ -4,6 +4,11 @@ from datetime import UTC, datetime
 
 from src.config.settings import settings
 
+# Attributes every LogRecord carries; anything else came from `extra=...`.
+_STANDARD_ATTRS = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__
+) | {"message", "asctime"}
+
 
 class JSONFormatter(logging.Formatter):
     """Custom JSON formatter for structured logging."""
@@ -18,10 +23,16 @@ class JSONFormatter(logging.Formatter):
             "service": "project_aether",
         }
         
+        # Structured fields passed via logger.info(..., extra={...}), e.g.
+        # stage / duration_ms from src.utils.timing.stage_timer.
+        for key, value in record.__dict__.items():
+            if key not in _STANDARD_ATTRS and key not in log_obj:
+                log_obj[key] = value
+
         if record.exc_info:
             log_obj["exception"] = self.formatException(record.exc_info)
             
-        return json.dumps(log_obj)
+        return json.dumps(log_obj, default=str)
 
 def setup_logger() -> logging.Logger:
     """Configures and returns the root logger with JSON formatting."""

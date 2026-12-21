@@ -18,6 +18,7 @@ from src.models.db import IngestionJob
 from src.pipeline.retrieval import RetrievalWorkflow
 from src.services.chroma import ChromaService
 from src.utils.logger import logger
+from src.utils.timing import stage_timer
 
 # Global variables for chroma service and workflow
 chroma_service = None
@@ -182,7 +183,9 @@ async def query_docs(request: Request, body: QueryRequest):
     try:
         # RetrievalWorkflow's final step always returns StopEvent(result={...}) -
         # a dict - but Workflow.run()'s generic RunResultT is unbound in the stub.
-        result = cast(dict[str, Any], await retrieval_wf.run(query=body.query))
+        with stage_timer("query_total", endpoint="/query") as fields:
+            result = cast(dict[str, Any], await retrieval_wf.run(query=body.query))
+            fields["from_cache"] = bool(result.get("from_cache", False))
         source_nodes = result.get("source_nodes", [])
         sources = []
         for n in source_nodes:

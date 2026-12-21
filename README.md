@@ -48,6 +48,21 @@ docker-compose up -d
 
 ---
 
+## Evaluation & Observability
+
+**Golden-set evaluation** (`evals/`). `golden_set.jsonl` holds 12 questions: 5 factual, 3 hallucination traps (invented PhD, invented employer, a PR claimed as merged), 2 out-of-scope and 2 prompt-injection cases. `evals/run_eval.py` posts each question to a running API and scores the answer with deterministic string checks: required facts present, forbidden claims absent, refusal when the question should be declined. It reports pass rate, per-category results and p50/p95 latency, and exits non-zero below `--min-pass-rate`, so a chunking or prompt change can be compared before and after.
+
+```bash
+python -m evals.run_eval --base-url http://localhost:8000 --out evals/last_run.json
+python -m evals.run_eval --replay evals/last_run.json   # re-score saved answers, no network
+```
+
+Limits: the checks are string matches, not an LLM judge, so they only catch what the case author anticipated; a live run needs the portfolio documents ingested and Groq/Chroma credentials, so CI tests the scoring logic and not live answer quality.
+
+**Structured logs with per-stage latency.** Logs are JSON; `stage_timer` (`src/utils/timing.py`) adds a line per stage (`hyde_llm`, `vector_search`, `graph_retrieval`, `relevance_judge_llm`, `rerank`, `answer_llm`, plus `query_total` at the API) with `stage`, `duration_ms` and `outcome`. Query text is never logged.
+
+---
+
 ## Tech Stack
 
 | Layer              | Technology                                                  |
