@@ -125,7 +125,7 @@ class QueryResponse(BaseModel):
     source_nodes: list[str] = Field([], description="File names of the documents sent to the model.")
 
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
-    429: {"description": "More than 20 questions a minute from one client, or the model quota is used up."},
+    429: {"description": "More than 10 questions a minute from one client, or the model quota is used up."},
     500: {"description": "The question could not be answered."},
     503: {"description": "Search or the requested engine is not available on this server."},
 }
@@ -175,7 +175,7 @@ async def query_docs(request: Request, body: QueryRequest):
     """Answers from the documents in `portfolio/`, through the LlamaIndex workflow."""
     if not retrieval_wf:
         raise HTTPException(status_code=503, detail="Search index is not initialized.")
-    _enforce_rate_limit(request, "query", limit=20, window_seconds=60)
+    _enforce_rate_limit(request, "query", limit=10, window_seconds=60)
 
     try:
         # RetrievalWorkflow's final step always returns StopEvent(result={...}) -
@@ -207,7 +207,7 @@ async def query_docs_langchain(request: Request, body: QueryRequest):
     """
     if not langchain_chain:
         raise HTTPException(status_code=503, detail="The LangChain engine is not enabled on this server.")
-    _enforce_rate_limit(request, "query", limit=20, window_seconds=60)
+    _enforce_rate_limit(request, "query", limit=10, window_seconds=60)
 
     try:
         with stage_timer("query_total", endpoint="/query/langchain"):

@@ -4,7 +4,7 @@
 [![CodeQL](https://github.com/gabaoun/Project-Aether/actions/workflows/codeql.yml/badge.svg)](https://github.com/gabaoun/Project-Aether/actions/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 
-A retrieval-augmented generation (RAG) API in Python that answers questions about Gabriel Penha's work. It searches six Markdown documents, writes an answer from what it finds and names the documents it used.
+A retrieval-augmented generation (RAG) API in Python that answers questions about Gabriel Penha's work. It searches six Markdown documents, writes an answer from what it finds and names the documents it used. Questions in Portuguese get answers in Portuguese; the others get English.
 
 **[Open the live demo](https://project-aether-izd2.onrender.com/ui/)** · [API docs](https://project-aether-izd2.onrender.com/docs) · [The documents](portfolio/)
 
@@ -34,7 +34,7 @@ flowchart TD
 - **Models:** Gemini answers and Groq takes over if it fails. Either key works alone, but vector search needs the Gemini one.
 - **Cache:** in memory, for one hour. It matches the exact question text, and a change to a document, model or prompt makes old answers unusable.
 - **Personal data:** emails, phone numbers, CPF, CEP and Brazilian street addresses are masked when the documents load. Question text is kept out of the app's logs.
-- **Safeguards:** 20 questions a minute per client, links removed from an answer unless they appear in the documents, and prompts that treat the question as untrusted data.
+- **Safeguards:** 10 questions a minute per client, links removed from an answer unless they appear in the documents, and prompts that treat the question as untrusted data.
 - **Failures:** an exhausted quota returns 429, and a workflow that runs past 75 seconds returns 504.
 
 ### Fitting in 512 MB

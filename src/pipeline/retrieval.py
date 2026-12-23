@@ -288,7 +288,7 @@ class RetrievalWorkflow(Workflow):
             system_prompt = (
                 "You are the assistant on the portfolio of Gabriel Penha, a backend developer focused on Python and FastAPI. "
                 "The user asking the question is a recruiter or hiring manager evaluating Gabriel. "
-                "Base your answers strictly on Gabriel's resume and experience listed in the Context. Always answer in English. "
+                "Base your answers strictly on Gabriel's resume and experience listed in the Context. Answer in Portuguese (Brazil) when the Question is written in Portuguese, and in English otherwise. "
                 "State concrete facts from the Context (what was built, with which tools, and measured results), without praise or adjectives about his qualities. Do not invent any experience that is not present in the context; "
                 "if the Context does not answer the question, say so.\n\n"
                 "Only discuss Gabriel's professional background, technical skills, and this project's architecture. "

@@ -97,9 +97,9 @@ def test_too_many_questions_get_429_with_retry_after(mock_retrieval_wf, mocker):
     mocker.patch("src.api.app.retrieval_wf", mock_retrieval_wf)
     headers = {"x-forwarded-for": "203.0.113.50"}
 
-    responses = [client.post("/query", json={"query": "q"}, headers=headers) for _ in range(21)]
+    responses = [client.post("/query", json={"query": "q"}, headers=headers) for _ in range(11)]
 
-    assert [r.status_code for r in responses] == [200] * 20 + [429]
+    assert [r.status_code for r in responses] == [200] * 10 + [429]
     assert 1 <= int(responses[-1].headers["retry-after"]) <= 60
 
 

@@ -39,7 +39,7 @@ def run_live(cases, base_url: str, timeout: float) -> tuple[list[CaseResult], li
             latency = (time.perf_counter() - start) * 1000
             raw.append({"id": case["id"], "answer": answer, "latency_ms": round(latency, 1), "error": error})
             results.append(score_case(case, answer, latency, error))
-            time.sleep(3.1)  # stay under the API's 20 requests/minute limit
+            time.sleep(6.1)  # stay under the API's 10 requests/minute limit
     return results, raw
 
 
