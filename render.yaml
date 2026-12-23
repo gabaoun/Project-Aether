@@ -17,14 +17,6 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      - key: REDIS_HOST
-        sync: false
-      - key: REDIS_PORT
-        sync: false
-      - key: REDIS_PASSWORD
-        sync: false
-      - key: REDIS_SSL
-        value: "true"
       - key: PORTFOLIO_MODE
         value: "true"
       - key: LOG_LEVEL

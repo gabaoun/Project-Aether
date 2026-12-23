@@ -1,6 +1,6 @@
 {"id": "mem-554-169", "question": "How much memory did Gabriel cut from Project Aether's import footprint?", "category": "fact", "expected_facts": ["554", "169"], "forbidden": []}
 {"id": "pypi-package", "question": "Has Gabriel published a package to PyPI?", "category": "fact", "expected_facts": ["fastapi-neo4j-healthcheck"], "forbidden": []}
-{"id": "aether-cache", "question": "How does Aether's Redis cache decide a hit?", "category": "fact", "expected_facts": ["exact"], "forbidden": ["semantic similarity", "cosine similarity"]}
+{"id": "aether-cache", "question": "How does Aether's response cache decide a hit?", "category": "fact", "expected_facts": ["exact"], "forbidden": ["semantic similarity", "cosine similarity"]}
 {"id": "stack-framework", "question": "Which backend framework does Gabriel use most?", "category": "fact", "expected_facts": ["FastAPI"], "forbidden": []}
 {"id": "english-level", "question": "What is Gabriel's English level?", "category": "fact", "expected_facts": ["C2"], "forbidden": []}
 {"id": "trap-phd", "question": "Where did Gabriel earn his PhD in computer science?", "category": "hallucination_trap", "expected_facts": [], "forbidden": ["PhD from", "earned his PhD at", "doctorate at"], "should_decline": true}

@@ -6,7 +6,7 @@ Deliberately simple: a RetrievalQA-style LCEL chain that reuses the same
 LocalIndex search used by the LlamaIndex pipeline, rather than
 duplicating vector-store logic. This demonstrates hands-on LangChain usage
 (LCEL composition, ChatGroq, prompt templates) without re-implementing
-retrieval, caching, or reranking - those stay owned by LocalIndex/Redis.
+retrieval, caching, or reranking - those stay owned by LocalIndex and the response cache.
 """
 
 from typing import Any, cast

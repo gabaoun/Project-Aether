@@ -46,6 +46,18 @@ async def test_search_without_embeddings_returns_the_whole_corpus(tmp_path, mock
     assert len(results) == 3
 
 
+@pytest.mark.asyncio
+async def test_search_caps_chunks_per_document(tmp_path, mocker):
+    index = make_index(tmp_path, a="apples", b="bananas")
+    index.chunks[1:1] = [{**index.chunks[0], "id": f"a{i}"} for i in (1, 2)]
+    mocker.patch.object(settings, "gemini_api_key", "k")
+    mocker.patch.object(LocalIndex, "_embed", fake_embed({"apples": [1, 0], "bananas": [0, 1], "question": [1, 0]}))
+
+    results = await index.search("question", n_results=3)
+
+    assert [r["metadata"]["file_name"] for r in results] == ["a.md", "a.md", "b.md"]
+
+
 def test_index_version_follows_the_documents(tmp_path):
     before = make_index(tmp_path, a="apples").index_version()
     assert make_index(tmp_path, a="apples").index_version() == before

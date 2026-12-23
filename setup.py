@@ -14,8 +14,6 @@ setup(
         "llama-index-postprocessor-flag-embedding-reranker",
         "pydantic>=2.0",
         "pydantic-settings",
-        "qdrant-client",
-        "redis",
         "python-dotenv",
         "sentence-transformers",
         "FlagEmbedding",

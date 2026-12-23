@@ -1,10 +1,8 @@
 # Document Registry (Django REST Framework)
 
 Complementary microservice to the main FastAPI app - a tagging/review
-registry for documents ingested into Project Aether's Chroma Cloud index
-(`../../../src/pipeline/ingestion.py`). Owns its own table (`documents_document`)
-in the shared Postgres instance; does not touch the main app's
-Alembic-managed schema.
+registry for documents ingested into Project Aether. Owns its own table (`documents_document`)
+in the shared Postgres instance.
 
 Follows this repo's `services/` convention (alongside `services/go/*`) for
 polyglot microservices that complement, rather than replace, the core Python

@@ -4,7 +4,7 @@ Live:    python -m evals.run_eval --base-url http://localhost:8000 --out evals/l
 Replay:  python -m evals.run_eval --replay evals/last_run.json     (no network)
 
 The live run needs a deployed index with the portfolio documents ingested, plus
-Groq and Chroma credentials on the server side. Cache hits are reported but not
+LLM credentials on the server side. Cache hits are reported but not
 excluded: add a unique suffix to questions if you want to bypass the cache.
 Exit code 1 when pass_rate < --min-pass-rate, so it can gate a change.
 """

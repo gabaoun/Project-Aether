@@ -6,10 +6,8 @@ from django.db import models
 class Document(models.Model):
     """
     Metadata/review registry for documents ingested into Project Aether's
-    Chroma Cloud index (src/pipeline/ingestion.py). Deliberately owns its
-    own table in the shared Postgres instance rather than touching the main
-    app's Alembic-managed `ingestion_jobs` table - this is a complementary
-    read/write surface (tagging, review status), not a duplicate of it.
+    search index. Deliberately owns its
+    own table: a read/write surface for tagging and review status.
     """
 
     source_uri = models.CharField(max_length=2048, unique=True)

@@ -17,7 +17,7 @@
 
 Event-driven **Retrieval-Augmented Generation (RAG)** search engine built on Python and LlamaIndex Workflows. Aether loads the Markdown documents in `portfolio/`, masks personal data, keeps their embeddings in memory and answers questions through a multi-step retrieval workflow.
 
-> **December 2026:** the index moved from Chroma Cloud, which shut down, to the in-memory search in `src/services/local_index.py`. The older Chroma ingestion path (`POST /ingest`, the RQ worker, the ingestion scripts and the Lambda handlers) is still in the repository but no longer works, and the live app does not use it.
+> **December 2026:** Chroma Cloud shut down and the free Redis database expired, so both left the project. Search and the answer cache now run in the app's own memory. The Chroma ingestion pipeline, the RQ worker, the job endpoints and the Lambda handlers were removed; they remain in the git history.
 
 **Live demo:** [project-aether.onrender.com/ui](https://project-aether-izd2.onrender.com/ui/) — free-tier Render deploy.
 
@@ -30,7 +30,7 @@ Run the stack locally with Docker. Answers need a Groq or Gemini key in `.env` (
 ```bash
 git clone https://github.com/gabaoun/Project-Aether.git
 cd Project-Aether
-docker-compose up -d
+docker compose up -d --build
 ```
 *The API docs are served at `http://localhost:8000/docs`.*
 
@@ -38,11 +38,11 @@ docker-compose up -d
 
 - **Dual Orchestration Engines:** the primary retrieval path is a LlamaIndex `Workflow` (HyDE, relevance judgment, reranking); a parallel LangChain LCEL chain (`src/pipeline/langchain_chain.py`, exposed at `POST /query/langchain`) reuses the same index for a directly comparable RetrievalQA implementation — same data, two orchestration libraries.
 - **Documents in the repository:** edit a file in `portfolio/` and redeploy; there is no database to reindex.
-- **Vector Search & optional GraphRAG:** cosine similarity over Gemini embeddings, capped per source document; if embeddings are unavailable the whole portfolio is sent to the model. An optional Neo4j stage (off by default) adds graph context.
+- **Vector Search & optional GraphRAG:** cosine similarity over Gemini embeddings, capped per source document; if embeddings are unavailable the whole portfolio is sent to the model. An optional Neo4j stage (off by default) reads an existing graph; the pipeline that built one was removed.
 - **Query refinement:** HyDE (Hypothetical Document Embeddings), one rewrite when a relevance check fails, `LongContextReorder`, and optional cross-encoder reranking (`BAAI/bge-reranker-v2-m3`, off by default).
-- **Response Caching:** Redis-backed cache keyed by exact query string plus a version of the index, models and prompts, that bypasses LLM computation on repeat questions — cutting token cost and latency.
+- **Response caching:** an in-memory cache keyed by the exact question text plus a version of the documents, models and prompts. Entries last one hour and are lost on restart.
 - **PII masking:** a regex masker hides emails, phone numbers, CPF, CEP and Brazilian street addresses when documents are loaded.
-- **Degraded mode:** without Redis the app answers uncached; without embeddings it sends every document.
+- **Degraded mode:** without embeddings the app sends every document to the model.
 - **Fault tolerance:** LLM calls are retried once, Gemini falls back to Groq, and a rate limit returns HTTP 429.
 - **Cost Visibility:** `tiktoken`-based token/cost accounting across retrieval and generation.
 - **Optional Observability:** One-line integration with Arize Phoenix for workflow tracing.
@@ -73,9 +73,7 @@ Limits: the checks are string matches, not an LLM judge, so they only catch what
 | API Framework      | FastAPI + uvicorn                                           |
 | Orchestration      | LlamaIndex Workflows (event-driven, `Context`-based steps) + LangChain LCEL (alternative engine) |
 | Vector Search      | In memory, cosine similarity (NumPy), dense only |
-| Response Cache     | Redis 7 (exact-match on query string + index version)       |
-| Job Queue          | RQ (`src/infra/queue.py`, `src/worker.py`)                  |
-| Persistence        | PostgreSQL 15 + SQLAlchemy (job/document records)           |
+| Response Cache     | In memory, exact match on question + version, 1 hour |
 | Embeddings         | Gemini `gemini-embedding-001`, no local model |
 | Reranker           | `BAAI/bge-reranker-v2-m3` (FlagEmbedding), optional — off by default |
 | LLM                | Gemini Flash-Lite when `GEMINI_API_KEY` is set, with Groq as fallback; otherwise Groq `gpt-oss-120b` (answers) and `gpt-oss-20b` (HyDE, judgment) |
@@ -93,14 +91,12 @@ Limits: the checks are string matches, not an LLM judge, so they only catch what
 
 ```mermaid
 graph TD
-    A["CLI / API"] --> B["FastAPI (src/api)"]
-    D["portfolio/*.md → PIIMasker → chunking"] --> E["In-memory index<br/>(Gemini embeddings)"]
-    E --> F["Retrieval Workflow<br/>(HyDE, rerank, refine loop)"]
-
-    Q["Query (API/CLI)"] --> G["Response Cache (Redis, exact match)"]
-    G --> H["Relevance judgment"]
-    H --> F
-    F --> I["LLM answer (+ sources)"]
+    A["portfolio/*.md"] --> B["PIIMasker → chunking"]
+    B --> C["In-memory index<br/>(Gemini embeddings)"]
+    Q["Query (API/CLI)"] --> D{"In-memory cache<br/>(exact match)"}
+    D -->|miss| E["Retrieval Workflow<br/>(HyDE, judgment, refine loop)"]
+    C --> E
+    E --> F["LLM answer (+ sources)"]
 ```
 
 ### Retrieval Pipeline (LLM Query Path)
@@ -147,42 +143,32 @@ Project-Aether/
 ├── main.py                          # Entry: CLI (default) or --api (uvicorn)
 ├── portfolio/                       # The documents the demo answers from
 ├── src/
-│   ├── api/app.py                   # FastAPI: /health, /ingest, /jobs/{id}, /query, /query/langchain
+│   ├── api/app.py                   # FastAPI: /health, /query, /query/langchain
 │   ├── config/settings.py           # Pydantic-settings, env-driven config
 │   ├── core/pii.py                  # Regex PII masker (email, phone, CPF, CEP, address)
 │   ├── pipeline/
-│   │   ├── ingestion.py             # Event-driven ingestion workflow
 │   │   ├── retrieval.py             # Retrieval workflow (HyDE, judgment, rerank)
 │   │   └── langchain_chain.py       # LangChain LCEL RAG chain (alternative to retrieval.py)
 │   ├── services/
 │   │   ├── local_index.py            # In-memory search over portfolio/
-│   │   ├── chroma.py                # Legacy Chroma Cloud adapter (ingestion only)
-│   │   └── redis.py                 # Response cache, exact-match (degraded-mode aware)
-│   ├── infra/queue.py               # RQ queue wiring
-│   ├── jobs/ingestion.py            # Background ingestion job
-│   ├── db/session.py                # SQLAlchemy session
-│   ├── models/db.py                 # IngestionJob ORM model
+│   │   └── cache.py                 # In-memory response cache, exact match
 │   └── utils/                       # Logger, token counter
-├── scripts/migrate_to_chroma.py     # Qdrant → Chroma Cloud migration
 ├── docs/adr/                        # Architecture Decision Records (001–003)
-├── infra/terraform/                 # VPC + ECS Fargate + Lambda/API Gateway IaC (see its own README)
+├── infra/terraform/                 # VPC + ECS Fargate IaC (see its own README)
 ├── services/
 │   ├── go/                          # Go microservices (gateway, scraper, websocket)
 │   └── django/document_registry/    # Django REST Framework document tagging/review API (see its own README)
 ├── tests/                           # pytest suite (isolated via mocking)
 ├── Dockerfile
-├── docker-compose.yml               # api + worker + redis + postgres
-├── template.yaml                    # AWS SAM: S3-triggered ingestion Lambda
+├── docker-compose.yml               # api
 ├── .env.example
 └── .github/workflows/ci.yml
 ```
 
 ### Infrastructure as Code
 
-`infra/terraform/` provisions an ECS Fargate deployment of the API plus a
-second, HTTP-triggerable ingestion Lambda behind API Gateway - next to an AWS SAM
-template for an S3-triggered one (`template.yaml`). Both ingest into Chroma
-Cloud, so they are kept as reference only. See `infra/terraform/README.md` for scope, caveats, and usage.
+`infra/terraform/` provisions an ECS Fargate deployment of the API. It has not
+been applied to a real AWS account. See `infra/terraform/README.md`.
 
 ---
 
@@ -212,7 +198,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-This brings up four services: the FastAPI API (`:8000`), an RQ ingestion worker, Redis, and PostgreSQL 15.
+This starts the FastAPI API on `:8000`.
 
 ### Running Locally
 
@@ -242,7 +228,7 @@ Response includes the generated answer and a `from_cache` flag indicating whethe
 pytest tests/
 ```
 
-The suite covers all layers — ingestion, retrieval, splitter, and API — with extensive mocking for full isolation.
+The suite covers retrieval, the local index, the cache and the API, with extensive mocking for full isolation.
 
 ---
 
@@ -257,19 +243,11 @@ Copy `.env.example` to `.env` and adjust for your environment.
 | `GEMINI_MODEL`              | `gemini-3.5-flash-lite`    | Gemini model id.                                     |
 | `PORTFOLIO_DIR`             | `portfolio/`               | Markdown documents to answer from.                   |
 | `EMBEDDING_MODEL`           | `gemini-embedding-001`     | Gemini embedding model id.                           |
-| `REDIS_HOST`                | `localhost`                | Redis host for the response cache.                     |
-| `REDIS_PORT`                | `6379`                     | Redis port.                                          |
-| `REDIS_PASSWORD`            | *(none)*                   | Redis auth password (required by managed providers like Upstash). |
-| `REDIS_SSL`                 | `false`                    | Enable TLS (required by most managed Redis providers). |
 | `PORTFOLIO_MODE`            | `false`                    | Answer as the portfolio assistant, with its scope and safety prompt. `true` in `render.yaml`. |
 | `ENABLE_RERANKER`           | `false`                    | Enable the `BAAI/bge-reranker-v2-m3` cross-encoder stage (needs ~2GB+ RAM headroom). |
-| `DATABASE_URL`              | `postgresql://user:password@postgres:5432/aether` | Job persistence DSN.          |
 | `LOG_LEVEL`                 | `INFO`                     | Logging verbosity.                                   |
-| `DATA_DIR`                  | `./data`                   | Document source directory for ingestion.             |
 | `PHOENIX_COLLECTOR_ENDPOINT`| `http://localhost:6006`    | Arize Phoenix collector endpoint (observability).    |
 | `DEBUG`                     | `false`                    | When `true`, surfaces detailed error payloads.       |
-| `ADMIN_TOKEN`               | *(unset = `/ingest` returns 503)* | Shared secret for `POST /ingest` (legacy path). |
-| `QDRANT_URL` / `QDRANT_API_KEY` / `QDRANT_COLLECTION` | — | Legacy Qdrant settings (migration source). |
 
 ---
 
@@ -278,9 +256,8 @@ Copy `.env.example` to `.env` and adjust for your environment.
 | Method | Route            | Description                                                      |
 | :----- | :--------------- | :--------------------------------------------------------------- |
 | `GET`  | `/health`        | Service health + retrieval-readiness probe.                     |
-| `POST` | `/ingest`        | Legacy Chroma ingestion; does not work since Chroma Cloud shut down. |
-| `GET`  | `/jobs/:id`      | Polls the status of an ingestion job (`PENDING`/`...`).           |
 | `POST` | `/query`         | Executes the retrieval pipeline; returns answer + `from_cache`.  |
+| `POST` | `/query/langchain` | Same, through the LangChain chain; off unless `ENABLE_LANGCHAIN_ENGINE`. |
 
 ---
 

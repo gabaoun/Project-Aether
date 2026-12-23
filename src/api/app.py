@@ -1,20 +1,15 @@
 import os
 import time
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
 
 from src.config.settings import settings
-from src.db.session import get_db
-from src.infra.queue import get_queue
-from src.models.db import IngestionJob
 from src.pipeline.retrieval import RetrievalWorkflow
 from src.services.llm import is_rate_limit
 from src.services.local_index import LocalIndex
@@ -27,9 +22,9 @@ retrieval_wf = None
 langchain_chain = None
 
 # Single-instance, in-memory fixed-window rate limiter (Render free-tier runs
-# one uvicorn process, so no need for a Redis-backed shared limiter). Keyed
+# one uvicorn process, so no need for a shared limiter store). Keyed
 # by client IP (X-Forwarded-For first hop, falling back to the raw peer
-# address) + bucket name, so /query and /ingest are limited independently.
+# address) + bucket name, one bucket per endpoint group.
 _RATE_LIMIT_BUCKETS: dict[str, tuple[float, int]] = {}
 _RATE_LIMIT_MAX_TRACKED = 5000
 
@@ -66,9 +61,6 @@ def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_second
 async def lifespan(app: FastAPI):
     global index, retrieval_wf, langchain_chain
 
-    if not settings.admin_token:
-        logger.warning("ADMIN_TOKEN not set - POST /ingest is unauthenticated. Set ADMIN_TOKEN on public deploys.")
-
     try:
         # Initialize search infrastructure on startup
         index = LocalIndex()
@@ -100,7 +92,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Admin-Token"],
+    allow_headers=["Content-Type"],
 )
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -116,13 +108,6 @@ class QueryResponse(BaseModel):
     from_cache: bool
     source_nodes: list[str] = []
 
-class IngestResponse(BaseModel):
-    job_id: str
-
-class JobStatusResponse(BaseModel):
-    id: str
-    status: str
-
 @app.get("/")
 async def root() -> dict[str, str]:
     return {"message": "Project Aether API is running", "docs": "/docs", "ui": "/ui"}
@@ -130,50 +115,6 @@ async def root() -> dict[str, str]:
 @app.get("/health")
 async def health():
     return {"status": "ok", "retrieval_ready": retrieval_wf is not None}
-
-@app.post("/ingest", response_model=IngestResponse, status_code=202)
-async def ingest_docs(
-    request: Request,
-    db: Session = Depends(get_db),
-    x_admin_token: str | None = Header(default=None),
-):
-    """
-    Trigger document ingestion as a background job.
-    """
-    if not settings.admin_token and not settings.debug:
-        # Fail closed: an unset token must not leave ingestion open to the internet.
-        raise HTTPException(status_code=503, detail="Ingestion disabled: ADMIN_TOKEN is not configured.")
-    if settings.admin_token and x_admin_token != settings.admin_token:
-        raise HTTPException(status_code=401, detail="Unauthorized.")
-    _enforce_rate_limit(request, "ingest", limit=3, window_seconds=3600)
-
-    try:
-        # Create a job record in Postgres
-        job = IngestionJob(status="PENDING")
-        db.add(job)
-        db.commit()
-        db.refresh(job)
-        
-        # Enqueue the background task
-        queue = get_queue()
-        queue.enqueue("src.jobs.ingestion.process_ingestion", str(job.id))
-        
-        logger.info(f"Ingestion job {job.id} enqueued.")
-        return IngestResponse(job_id=str(job.id))
-    except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
-        logger.error(f"Failed to enqueue ingestion job: {e}")
-        raise HTTPException(status_code=500, detail="Failed to trigger ingestion.")
-
-@app.get("/jobs/{job_id}", response_model=JobStatusResponse)
-async def get_job_status(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    """
-    Check the status of an ingestion job.
-    """
-    job = db.query(IngestionJob).filter(IngestionJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
-    
-    return JobStatusResponse(id=str(job.id), status=job.status or "UNKNOWN")
 
 @app.post("/query", response_model=QueryResponse)
 async def query_docs(request: Request, body: QueryRequest):

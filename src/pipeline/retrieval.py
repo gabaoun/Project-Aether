@@ -23,10 +23,10 @@ from tenacity import (
 
 from src.config.settings import settings
 from src.models.exceptions import RetrievalException
+from src.services.cache import ResponseCache
 from src.services.llm import LLMRateLimitError, build_llm
 from src.services.local_index import LocalIndex
 from src.services.neo4j import Neo4jService
-from src.services.redis import SemanticCache
 from src.utils.logger import logger
 from src.utils.sanitize import strip_unsourced_links
 from src.utils.timing import stage_timer
@@ -42,19 +42,19 @@ class StreamingStatusEvent(Event):
 class QueryTransformedEvent(Event):
     query_bundle: QueryBundle
     loops: int
-    cache_version: str | None = None
+    cache_version: str = ""
 
 class ContextRetrievedEvent(Event):
     nodes: list[NodeWithScore]
     query_bundle: QueryBundle
     loops: int
-    cache_version: str | None = None
+    cache_version: str = ""
 
 class RelevanceJudgedEvent(Event):
     is_relevant: bool
     nodes: list[NodeWithScore]
     query_bundle: QueryBundle
-    cache_version: str | None = None
+    cache_version: str = ""
 
 class RetrievalWorkflow(Workflow):
     """
@@ -72,13 +72,11 @@ class RetrievalWorkflow(Workflow):
         self.helper_llm = build_llm("openai/gpt-oss-20b")
         self.reranker = reranker or self._build_reranker()
         self.reorder = LongContextReorder()
-        self.cache = SemanticCache()
+        self.cache = ResponseCache()
         self.token_counter = TokenCounter(model_name="openai/gpt-oss-120b")
 
-    def _cache_version(self) -> str | None:
-        """Changes when the index, models, prompts or answer settings change. None skips the cache."""
-        if not self.cache.enabled:
-            return None
+    def _cache_version(self) -> str:
+        """Changes when the index, models, prompts or answer settings change."""
         index_version = self.index.index_version()
         parts = (
             index_version,

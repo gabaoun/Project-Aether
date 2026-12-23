@@ -1,18 +1,10 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import redis
 from llama_index.core.schema import NodeWithScore, TextNode
 
 from src.pipeline.retrieval import QueryTransformedEvent, RetrievalWorkflow
 from src.services.neo4j import Neo4jService
-
-
-@pytest.fixture(autouse=True)
-def mock_redis(mocker):
-    mock_r = MagicMock()
-    mock_r.ping.side_effect = redis.ConnectionError("No Redis")
-    mocker.patch("redis.Redis", return_value=mock_r)
 
 
 @pytest.mark.asyncio
@@ -131,7 +123,7 @@ async def test_retrieval_workflow_hybrid_search_with_neo4j(mocker):
         return_value=[
             {
                 "id": "vector_doc_1",
-                "content": "Dense vector content from Chroma.",
+                "content": "Dense vector content from the index.",
                 "metadata": {},
                 "score": 0.85,
             }
@@ -157,5 +149,5 @@ async def test_retrieval_workflow_hybrid_search_with_neo4j(mocker):
 
     assert len(result.nodes) == 2
     contents = [n.get_content() for n in result.nodes]
-    assert "Dense vector content from Chroma." in contents
+    assert "Dense vector content from the index." in contents
     assert "Graph node from Neo4j." in contents

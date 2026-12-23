@@ -1,18 +1,10 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import redis
 from llama_index.core.workflow import StartEvent, StopEvent
 
 from src.pipeline.retrieval import QueryTransformedEvent, RetrievalWorkflow
 from src.services.llm import LLMRateLimitError, is_rate_limit
-
-
-@pytest.fixture(autouse=True)
-def mock_redis(mocker):
-    mock_r = MagicMock()
-    mock_r.ping.side_effect = redis.ConnectionError("No Redis")
-    mocker.patch("redis.Redis", return_value=mock_r)
 
 
 @pytest.mark.asyncio

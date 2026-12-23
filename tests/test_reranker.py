@@ -7,14 +7,6 @@ from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from src.retrieval.reranker import AetherLoRAReranker
 
 
-@pytest.fixture(autouse=True)
-def mock_redis(mocker):
-    import redis
-    mock_r = MagicMock()
-    mock_r.ping.side_effect = redis.ConnectionError("No Redis")
-    mocker.patch("redis.Redis", return_value=mock_r)
-
-
 @pytest.mark.asyncio
 async def test_aether_lora_reranker_init_and_postprocess(mocker):
     mock_batch = MagicMock()

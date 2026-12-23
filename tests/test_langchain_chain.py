@@ -38,7 +38,7 @@ async def test_aquery_rejects_empty_query(mock_index):
 
 @pytest.mark.asyncio
 async def test_aquery_wraps_retrieval_failure(mocker, mock_index):
-    mock_index.search = AsyncMock(side_effect=RuntimeError("Chroma unreachable"))
+    mock_index.search = AsyncMock(side_effect=RuntimeError("index unreachable"))
     chain = LangChainRAGChain(index=mock_index)
 
     with pytest.raises(RetrievalException):

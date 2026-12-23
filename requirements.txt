@@ -30,17 +30,6 @@ llama-index-postprocessor-flag-embedding-reranker==0.5.0
 huggingface-hub==0.36.2
 sentence-transformers==5.6.1
 FlagEmbedding==1.4.0
-chromadb==1.5.9
-# Only used by scripts/migrate_to_chroma.py (the one-time Qdrant -> Chroma
-# Cloud migration). The live app never imports the llama-index Qdrant
-# vector-store wrapper - that package's only release requires
-# llama-index-core<0.11, incompatible with the version pinned above.
-qdrant-client==1.18.0
-redis==8.1.0
-sqlalchemy==2.0.51
-psycopg2-binary==2.9.12
-rq==2.10.0
-alembic==1.18.5
 pydantic==2.13.4
 pydantic-settings==2.14.2
 python-dotenv==1.2.2
@@ -56,8 +45,7 @@ llama-index-graph-stores-neo4j==0.7.0
 fastapi==0.141.1
 uvicorn==0.52.1
 httpx==0.28.1
-boto3
 # LangChain RAG chain (src/pipeline/langchain_chain.py) - alternative
-# orchestration engine to the LlamaIndex Workflow, reusing ChromaService.
+# orchestration engine to the LlamaIndex Workflow, reusing LocalIndex.
 langchain-core==0.3.79
 langchain-groq==0.3.8
