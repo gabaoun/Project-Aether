@@ -10,7 +10,7 @@ A retrieval-augmented generation (RAG) API in Python that answers questions abou
 
 The demo runs on free hosting that sleeps when idle, so the first question can take about a minute.
 
-[![The demo page: a question box, example questions and the list of documents](docs/demo.png)](https://project-aether-izd2.onrender.com/ui/)
+[![The demo page: a question and its answer beside the documents it used](docs/demo.png)](https://project-aether-izd2.onrender.com/ui/)
 
 **Stack:** Python, FastAPI, LlamaIndex Workflows, Gemini and Groq models, NumPy, React.
 
