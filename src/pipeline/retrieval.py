@@ -1,5 +1,6 @@
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,19 @@ class RelevanceJudgedEvent(Event):
     nodes: list[NodeWithScore]
     query_bundle: QueryBundle
     cache_version: str = ""
+
+# Words and letters that show a question is in Portuguese and are not English.
+_PORTUGUESE_RE = re.compile(
+    r"[ãõç]|\b(?:qual|quais|quem|que|como|onde|quando|quanto|quantos|você|voce|ele|dele|sobre|sabe|tem|possui|"
+    r"trabalhou|fez|fale|conte|projetos|formação|formacao|experiência|experiencia|não|nao|já|uma|com)\b",
+    re.IGNORECASE,
+)
+
+
+def answer_language(question: str) -> str:
+    """Decided here because a small model drifts to Portuguese when merely offered the choice."""
+    return "Portuguese (Brazil)" if _PORTUGUESE_RE.search(question) else "English"
+
 
 class RetrievalWorkflow(Workflow):
     """
@@ -288,7 +302,8 @@ class RetrievalWorkflow(Workflow):
             system_prompt = (
                 "You are the assistant on the portfolio of Gabriel Penha, a backend developer focused on Python and FastAPI. "
                 "The user asking the question is a recruiter or hiring manager evaluating Gabriel. "
-                "Base your answers strictly on Gabriel's resume and experience listed in the Context. Answer in Portuguese (Brazil) when the Question is written in Portuguese, and in English otherwise. "
+                "Base your answers strictly on Gabriel's resume and experience listed in the Context. "
+                f"Write the whole answer in {answer_language(ev.query_bundle.query_str)}, even though the Context is in English. "
                 "State concrete facts from the Context (what was built, with which tools, and measured results), without praise or adjectives about his qualities. Do not invent any experience that is not present in the context; "
                 "if the Context does not answer the question, say so.\n\n"
                 "Only discuss Gabriel's professional background, technical skills, and this project's architecture. "
