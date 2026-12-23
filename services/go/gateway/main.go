@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -16,8 +17,8 @@ type RateLimiter struct {
 }
 
 type Visitor struct {
-	tokens    int
-	lastSeen  time.Time
+	tokens   int
+	lastSeen time.Time
 }
 
 func NewRateLimiter() *RateLimiter {
@@ -26,14 +27,14 @@ func NewRateLimiter() *RateLimiter {
 	}
 }
 
-// Allow limits to 5 requests per second per IP
+// Allow lets an IP burst up to 5 requests, then 1 per second.
 func (rl *RateLimiter) Allow(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
 	v, exists := rl.visitors[ip]
 	if !exists {
-		rl.visitors[ip] = &Visitor{tokens: 5, lastSeen: time.Now()}
+		rl.visitors[ip] = &Visitor{tokens: 4, lastSeen: time.Now()}
 		return true
 	}
 
@@ -54,16 +55,25 @@ func (rl *RateLimiter) Allow(ip string) bool {
 	return false
 }
 
+// clientIP drops the port, which changes with every connection.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 func main() {
 	log.Println("Starting Project Aether Gateway (Rate Limiter + Reverse Proxy)...")
-	
-	// Fast API backend URL
+
+	// FastAPI backend URL
 	targetURL, _ := url.Parse("http://localhost:8000")
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
 	limiter := NewRateLimiter()
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		ip := r.RemoteAddr // In production, use X-Forwarded-For
+		ip := clientIP(r) // Behind another proxy, use the X-Forwarded-For hop it adds
 
 		if !limiter.Allow(ip) {
 			http.Error(w, "Rate Limit Exceeded - Too Many Requests", http.StatusTooManyRequests)

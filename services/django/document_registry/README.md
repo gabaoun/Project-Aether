@@ -1,12 +1,8 @@
 # Document Registry (Django REST Framework)
 
-Complementary microservice to the main FastAPI app - a tagging/review
-registry for documents ingested into Project Aether. Owns its own table (`documents_document`)
-in the shared Postgres instance.
-
-Follows this repo's `services/` convention (alongside `services/go/*`) for
-polyglot microservices that complement, rather than replace, the core Python
-FastAPI app.
+A small standalone API to register, tag and review documents. It is separate
+from the main FastAPI app: it is not deployed, and the live demo does not call
+it. It owns one table, `documents_document`.
 
 ## Stack
 
@@ -36,14 +32,13 @@ python manage.py createsuperuser  # to get a user for /api-token-auth/
 python manage.py runserver
 ```
 
-Uses local SQLite by default. To point at the shared Postgres instance
-(`../../../docker-compose.yml`'s `postgres` service), set:
+Uses local SQLite by default. To use a PostgreSQL server of your own, set:
 
 ```bash
 export DJANGO_DB_NAME=aether_documents
 export DJANGO_DB_USER=user
 export DJANGO_DB_PASSWORD=password
-export DJANGO_DB_HOST=postgres
+export DJANGO_DB_HOST=localhost
 export DJANGO_DB_PORT=5432
 ```
 

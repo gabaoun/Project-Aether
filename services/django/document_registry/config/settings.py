@@ -84,9 +84,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 #
-# Points at the same Postgres instance as the main FastAPI app
-# (../../docker-compose.yml's `postgres` service) via env vars, in its own
-# database (DJANGO_DB_NAME) - not the main app's Alembic-managed schema.
+# PostgreSQL when DJANGO_DB_NAME is set, configured through env vars.
 # Falls back to local SQLite when DJANGO_DB_NAME isn't set, so
 # `manage.py test` runs without requiring a live Postgres instance.
 
@@ -97,7 +95,7 @@ if os.environ.get('DJANGO_DB_NAME'):
             'NAME': os.environ['DJANGO_DB_NAME'],
             'USER': os.environ.get('DJANGO_DB_USER', 'user'),
             'PASSWORD': os.environ.get('DJANGO_DB_PASSWORD', ''),
-            'HOST': os.environ.get('DJANGO_DB_HOST', 'postgres'),
+            'HOST': os.environ.get('DJANGO_DB_HOST', 'localhost'),
             'PORT': os.environ.get('DJANGO_DB_PORT', '5432'),
         }
     }

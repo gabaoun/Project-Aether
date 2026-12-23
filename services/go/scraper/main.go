@@ -21,7 +21,7 @@ type ScrapeResult struct {
 }
 
 func main() {
-	log.Println("Starting Project Aether Concurrent Scraper (Aspirador de Dados)...")
+	log.Println("Starting Project Aether Concurrent Scraper...")
 
 	http.HandleFunc("/api/v1/scrape", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -36,38 +36,33 @@ func main() {
 		}
 
 		// Concurrent Scraping using Goroutines and WaitGroup
-		var wg sync.Mutex
+		var mu sync.Mutex
 		results := make([]ScrapeResult, 0, len(req.URLs))
-		
+
 		var waitGroup sync.WaitGroup
-		
+
 		log.Printf("Received %d URLs to scrape concurrently.", len(req.URLs))
-		
-		// Worker pool logic could be added here, but for demonstration 
-		// we'll just fire a goroutine per URL (which Go handles easily)
+
+		// Prototype: one goroutine per URL, with no worker pool.
 		for _, u := range req.URLs {
 			waitGroup.Add(1)
 			go func(url string) {
 				defer waitGroup.Done()
-				
+
 				res := fetchURL(url)
-				
-				// In a real app, you would upload the extracted text to S3 here using aws-sdk-go-v2
-				// e.g. s3Client.PutObject(ctx, bucket, key, bytes.NewReader(body))
-				// Which would then trigger the Lambda function we built earlier!
-				
-				wg.Lock()
+
+				mu.Lock()
 				results = append(results, res)
-				wg.Unlock()
+				mu.Unlock()
 			}(u)
 		}
 
 		// Wait for all goroutines to finish
 		waitGroup.Wait()
-		
+
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"message": "Scraping completed and data sent to S3.",
+			"message": "Scraping completed.",
 			"results": results,
 		})
 	})
@@ -78,12 +73,12 @@ func main() {
 	}
 }
 
-// fetchURL simulates a HTTP GET request and returns a summary
+// fetchURL downloads a page and returns its status and size. The content is not kept.
 func fetchURL(u string) ScrapeResult {
 	// Add a small timeout so we don't hang forever on bad sites
 	client := http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(u)
-	
+
 	if err != nil {
 		log.Printf("Failed to scrape %s: %v", u, err)
 		return ScrapeResult{URL: u, Status: 500, Length: 0}
@@ -91,7 +86,7 @@ func fetchURL(u string) ScrapeResult {
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(resp.Body)
-	
+
 	fmt.Printf("[Scraper Worker] Downloaded %s -> %d bytes\n", u, len(body))
 	return ScrapeResult{URL: u, Status: resp.StatusCode, Length: len(body)}
 }

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"log"
 	"net/http"
 
@@ -31,9 +31,9 @@ var (
 )
 
 func main() {
-	log.Println("Starting Project Aether WebSocket Service (Mensageiro)...")
+	log.Println("Starting Project Aether WebSocket Service...")
 
-	// 1. Setup Redis Client to listen for events from the AWS Lambda
+	// 1. Setup Redis Client to listen for published events
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     "localhost:6379",
 		Password: "", // no password set
@@ -86,11 +86,16 @@ func subscribeToRedisEvents(rdb *redis.Client) {
 
 	ch := pubsub.Channel()
 
-	log.Println("Subscribed to Redis channel 'aether_events'. Waiting for Lambda notifications...")
+	log.Println("Subscribed to Redis channel 'aether_events'. Waiting for messages...")
 	for msg := range ch {
-		// When Python/Lambda finishes, it sends a message here. We broadcast it to all WS clients.
+		// Every message published to the channel goes to all WebSocket clients.
 		log.Printf("Received event from Redis: %s\n", msg.Payload)
-		broadcast <- []byte(fmt.Sprintf(`{"type": "system_notification", "message": "%s"}`, msg.Payload))
+		body, err := json.Marshal(map[string]string{"type": "system_notification", "message": msg.Payload})
+		if err != nil {
+			log.Println(err)
+			continue
+		}
+		broadcast <- body
 	}
 }
 
@@ -106,6 +111,17 @@ func serveWs(w http.ResponseWriter, r *http.Request) {
 
 	// Start a goroutine to write messages to the WebSocket connection
 	go writePump(client)
+	go readPump(client)
+}
+
+// readPump discards incoming messages; its read fails when the client leaves.
+func readPump(c *Client) {
+	for {
+		if _, _, err := c.conn.ReadMessage(); err != nil {
+			unregister <- c
+			return
+		}
+	}
 }
 
 func writePump(c *Client) {
@@ -118,6 +134,8 @@ func writePump(c *Client) {
 			c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 			return
 		}
-		c.conn.WriteMessage(websocket.TextMessage, message)
+		if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+			return
+		}
 	}
 }
