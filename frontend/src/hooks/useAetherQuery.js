@@ -12,6 +12,9 @@ function describeError(status, detail) {
       message: message || 'The free model quota is used up for now. Please try again in a minute.',
     }
   }
+  if (status === 504 && message) {
+    return { title: 'The answer took too long', message }
+  }
   if (status === 502 || status === 503 || status === 504) {
     return {
       title: 'The server is not ready yet',

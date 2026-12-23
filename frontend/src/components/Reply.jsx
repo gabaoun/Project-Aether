@@ -60,11 +60,7 @@ function CopyButton({ text }) {
 }
 
 function Sources({ entry }) {
-  if (entry.sources.length === 0) {
-    return entry.fromCache
-      ? <p className="no-sources">Saved answers come back without their list of sources.</p>
-      : null
-  }
+  if (entry.sources.length === 0) return null
   return (
     <div className="sources">
       <h3>Sources</h3>

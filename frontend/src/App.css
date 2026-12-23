@@ -262,7 +262,6 @@ code { font-family: var(--mono); font-size: 0.86em; }
 .sources a, .sources li { font-weight: 500; }
 .sources a { text-decoration: none; background: linear-gradient(var(--route), var(--route)) 0 100% / 100% 0.38em no-repeat; transition: background-size 0.3s var(--ease); }
 .sources a:hover { background-size: 100% 100%; }
-.no-sources { margin-top: 24px; color: var(--ink-soft); }
 .answer-foot {
   display: flex;
   flex-wrap: wrap;
