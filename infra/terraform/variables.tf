@@ -17,7 +17,7 @@ variable "vpc_cidr" {
 }
 
 variable "public_subnet_cidrs" {
-  description = "CIDR blocks for the two public subnets (across two AZs, required by the ALB/ECS service)."
+  description = "CIDR blocks for the two public subnets (across two AZs) used by the ECS service."
   type        = list(string)
   default     = ["10.20.1.0/24", "10.20.2.0/24"]
 }

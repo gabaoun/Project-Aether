@@ -3,6 +3,10 @@
 ## Status
 Accepted
 
+As of December 2026 the workflow uses HyDE, a relevance check that can loop once, and
+status events in the command-line mode. Query decomposition and token streaming were
+not built.
+
 ## Context
 RAG (Retrieval-Augmented Generation) pipelines are often linear and brittle. As we introduce complex logic—such as query decomposition, HyDE (Hypothetical Document Embeddings), and relevance judgments with CoT (Chain of Thought)—a standard linear pipeline becomes difficult to maintain and scale. We need an architecture that supports loops, conditional branching, and streaming.
 

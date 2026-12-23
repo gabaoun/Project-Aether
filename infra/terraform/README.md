@@ -13,8 +13,11 @@ the caveats in `main.tf`'s comments, in particular:
 - No ALB in front of the ECS service - the task gets a public IP directly for
   simplicity. Add an Application Load Balancer + target group before using
   this for anything beyond a demo/interview walkthrough.
-- Never run against a real AWS account with `terraform apply` blindly - review
-  the plan output first (`terraform plan`), same as any infrastructure change.
+- The ECS task sets no environment variables. Without `GROQ_API_KEY` or
+  `GEMINI_API_KEY` the API starts, but `/query` answers 503. Add them as task
+  `secrets` first.
+- It has not been applied to a real AWS account from this repository. Run `terraform validate` and
+  review the plan before any `apply`.
 
 ## Usage
 
@@ -28,6 +31,6 @@ terraform plan -var="container_image=<your-ecr-repo>:<tag>" -var="documents_buck
 push the image first:
 
 ```bash
-docker build -t <your-ecr-repo>:<tag> ..
+docker build -t <your-ecr-repo>:<tag> ../..
 docker push <your-ecr-repo>:<tag>
 ```

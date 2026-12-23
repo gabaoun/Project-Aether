@@ -16,7 +16,9 @@ language:
 
 # Project Aether: Fine-Tuned BAAI/bge-reranker-v2-m3 LoRA
 
-This repository contains a PEFT/LoRA adapter fine-tuned on top of `BAAI/bge-reranker-v2-m3` specifically adapted for domain-specific RAG search in **Project-Aether** (an asynchronous, event-driven RAG engine built with LlamaIndex).
+> Template for the card that `push_to_hub.py` uploads with an adapter. Project Aether includes the training code, but no trained adapter and no training dataset, and the live demo does not use a reranker.
+
+A PEFT/LoRA adapter on top of `BAAI/bge-reranker-v2-m3`, trained with `scripts/fine_tune_reranker.py` from [Project Aether](https://github.com/gabaoun/Project-Aether), a RAG API built with LlamaIndex Workflows.
 
 ## Model Overview
 - **Base Model**: `BAAI/bge-reranker-v2-m3`
@@ -65,15 +67,17 @@ reranker = AetherLoRAReranker(
 ```
 
 ## Hyperparameters & Training Setup
+
+Defaults of the training script:
+
 - **r (rank)**: 16
 - **lora_alpha**: 32
 - **lora_dropout**: 0.05
 - **bias**: none
 - **Learning Rate**: 2e-4
 - **Batch Size**: 8 (gradient accumulation steps: 2)
-- **Loss Function**: Binary Cross Entropy / Cross-Encoder Ranking Loss
-- **Precision**: FP16 / BF16
+- **Loss Function**: Binary cross-entropy with logits
+- **Precision**: FP16 on a GPU, full precision on a CPU
 
 ## Evaluation Results
-- **NDCG@10 Improvement**: +4.2% over base `bge-reranker-v2-m3` on domain documents.
-- **MRR@5**: 0.892
+None recorded. Add measured results, with the dataset used, before publishing an adapter.

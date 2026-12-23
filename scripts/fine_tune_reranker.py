@@ -42,9 +42,12 @@ def parse_args():
 
 
 def load_triplet_or_pair_dataset(dataset_path: str | None) -> Dataset:
-    if dataset_path and os.path.exists(dataset_path):
+    if dataset_path:
+        if not os.path.exists(dataset_path):
+            raise FileNotFoundError(f"Dataset not found: {dataset_path}")
         return load_dataset("json", data_files=dataset_path, split="train")
 
+    print("No --dataset_path given: using 4 built-in examples, enough only to test the script.")
     dummy_data = {
         "query": [
             "What is Project Aether?",

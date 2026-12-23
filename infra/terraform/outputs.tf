@@ -15,6 +15,6 @@ output "ecs_service_name" {
 }
 
 output "ingestion_trigger_api_endpoint" {
-  description = "POST here with {\"bucket\": ..., \"key\": ...} to trigger ingestion on demand."
+  description = "POST here with {\"bucket\": ..., \"key\": ...} to process an S3 object on demand. Requests must be signed (IAM)."
   value       = "${aws_apigatewayv2_api.ingestion.api_endpoint}/ingest-trigger"
 }

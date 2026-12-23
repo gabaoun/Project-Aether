@@ -86,8 +86,8 @@ resource "aws_route_table_association" "public" {
 
 # ---------------------------------------------------------------------------
 # ECS Fargate: hosts the FastAPI app (src/api/app.py, built via the repo's
-# Dockerfile) as an always-on service, replacing the free-tier Render deploy
-# for a production-shaped setup with its own VPC-scoped networking.
+# Dockerfile) as an always-on service in its own VPC. The live demo runs on
+# Render and does not use this.
 # ---------------------------------------------------------------------------
 
 resource "aws_security_group" "ecs_service" {
@@ -272,7 +272,7 @@ resource "aws_apigatewayv2_route" "ingestion" {
   route_key = "POST /ingest-trigger"
   # Only signed requests from IAM principals may trigger processing.
   authorization_type = "AWS_IAM"
-  target    = "integrations/${aws_apigatewayv2_integration.ingestion.id}"
+  target             = "integrations/${aws_apigatewayv2_integration.ingestion.id}"
 }
 
 resource "aws_apigatewayv2_stage" "default" {

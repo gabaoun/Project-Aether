@@ -1,7 +1,8 @@
 # ADR 003: Semantic Chunking Strategy
 
 ## Status
-Accepted
+Superseded by [ADR 004](004-In-Memory-Search-and-Cache.md) in December 2026.
+The splitter described here left the repository with the Chroma ingestion pipeline.
 
 ## Context
 Standard text splitters (like recursive character splitters) often cut documents in the middle of a thought, degrading the quality of the embeddings and the subsequent retrieval. Furthermore, processing thousands of documents into semantic chunks can lead to Out-Of-Memory (OOM) errors if all chunks are held in memory simultaneously.

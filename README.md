@@ -1,274 +1,163 @@
-<div align="center">
-  <img src="docs/hero.png" alt="Project Aether Hero Image" width="100%">
-</div>
-
 # Project Aether
 
-<p align="center">
-  <img src="https://github.com/gabaoun/Project-Aether/actions/workflows/ci.yml/badge.svg" />
-  <img src="https://github.com/gabaoun/Project-Aether/actions/workflows/codeql.yml/badge.svg" />
-  <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white" />
-  <img src="https://img.shields.io/badge/Powered_by-LlamaIndex-purple?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/API-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" />
-</p>
+[![CI](https://github.com/gabaoun/Project-Aether/actions/workflows/ci.yml/badge.svg)](https://github.com/gabaoun/Project-Aether/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/gabaoun/Project-Aether/actions/workflows/codeql.yml/badge.svg)](https://github.com/gabaoun/Project-Aether/actions/workflows/codeql.yml)
+[![License](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 
-> **🌟 If you find this project useful, please consider giving it a star! It helps the project grow.**
+A retrieval-augmented generation (RAG) API in Python that answers questions about Gabriel Penha's work. It searches six Markdown documents, writes an answer from what it finds and names the documents it used.
 
-Event-driven **Retrieval-Augmented Generation (RAG)** search engine built on Python and LlamaIndex Workflows. Aether loads the Markdown documents in `portfolio/`, masks personal data, keeps their embeddings in memory and answers questions through a multi-step retrieval workflow.
+**[Open the live demo](https://project-aether-izd2.onrender.com/ui/)** · [API docs](https://project-aether-izd2.onrender.com/docs) · [The documents](portfolio/)
 
-> **December 2026:** Chroma Cloud shut down and the free Redis database expired, so both left the project. Search and the answer cache now run in the app's own memory. The Chroma ingestion pipeline, the RQ worker and the job endpoints were removed; they remain in the git history. The two Lambdas now mask and chunk documents in S3, with no database.
+The demo runs on free hosting that sleeps when idle, so the first question can take about a minute.
 
-**Live demo:** [project-aether.onrender.com/ui](https://project-aether-izd2.onrender.com/ui/) — free-tier Render deploy.
+[![The demo page: a question box, example questions and the list of documents](docs/demo.png)](https://project-aether-izd2.onrender.com/ui/)
 
----
+**Stack:** Python, FastAPI, LlamaIndex Workflows, Gemini and Groq models, NumPy, React.
 
-## 🚀 Quickstart
+## How it works
 
-Run the stack locally with Docker. Answers need a Groq or Gemini key in `.env` (see Configuration):
+```mermaid
+flowchart TD
+    Q["Question"] --> A{"Same question answered<br/>in the last hour?"}
+    A -->|yes| Z["Saved answer + sources"]
+    A -->|no| B["HyDE: draft a possible answer<br/>to search with"]
+    B --> C["Vector search over portfolio/<br/>up to 5 chunks, 2 per document"]
+    C --> D{"Enough to answer?"}
+    D -->|"no, once"| E["Rewrite the search"]
+    E --> C
+    D -->|yes| F["Write the answer from the chunks"]
+    F --> G["Answer + sources"]
+```
+
+- **Workflow:** each step is an event handler in a LlamaIndex `Workflow` ([`src/pipeline/retrieval.py`](src/pipeline/retrieval.py)).
+- **Search:** Gemini embeddings and cosine similarity, in memory. There is no database. If embeddings fail, all six documents go to the model.
+- **Models:** Gemini answers and Groq takes over if it fails. Either key works alone, but vector search needs the Gemini one.
+- **Cache:** in memory, for one hour. It matches the exact question text, and a change to a document, model or prompt makes old answers unusable.
+- **Personal data:** emails, phone numbers, CPF, CEP and Brazilian street addresses are masked when the documents load. Question text is kept out of the app's logs.
+- **Safeguards:** 20 questions a minute per client, links removed from an answer unless they appear in the documents, and prompts that treat the question as untrusted data.
+- **Failures:** an exhausted quota returns 429, and a workflow that runs past 75 seconds returns 504.
+
+### Fitting in 512 MB
+
+The free host stops a process that uses more than 512 MB. Importing LlamaIndex's Groq class also loaded `transformers` and PyTorch, and the app took about 554 MB just to import. Replacing that class with a [small wrapper around the Groq SDK](src/services/groq_client.py) brought it to about 169 MB. The stages that need the heavy libraries are off by default and load only when enabled.
+
+## Run it
+
+You need Python 3.11 or newer and a [Gemini](https://aistudio.google.com/apikey) or [Groq](https://console.groq.com/keys) API key.
 
 ```bash
 git clone https://github.com/gabaoun/Project-Aether.git
 cd Project-Aether
-docker compose up -d --build
+cp .env.example .env   # set GEMINI_API_KEY, GROQ_API_KEY or both
 ```
-*The API docs are served at `http://localhost:8000/docs`.*
 
-## Key Capabilities
-
-- **Dual Orchestration Engines:** the primary retrieval path is a LlamaIndex `Workflow` (HyDE, relevance judgment, reranking); a parallel LangChain LCEL chain (`src/pipeline/langchain_chain.py`, exposed at `POST /query/langchain`) reuses the same index for a directly comparable RetrievalQA implementation — same data, two orchestration libraries.
-- **Documents in the repository:** edit a file in `portfolio/` and redeploy; there is no database to reindex.
-- **Vector Search & optional GraphRAG:** cosine similarity over Gemini embeddings, capped per source document; if embeddings are unavailable the whole portfolio is sent to the model. An optional Neo4j stage (off by default) reads an existing graph; the pipeline that built one was removed.
-- **Query refinement:** HyDE (Hypothetical Document Embeddings), one rewrite when a relevance check fails, `LongContextReorder`, and optional cross-encoder reranking (`BAAI/bge-reranker-v2-m3`, off by default).
-- **Response caching:** an in-memory cache keyed by the exact question text plus a version of the documents, models and prompts. Entries last one hour and are lost on restart.
-- **PII masking:** a regex masker hides emails, phone numbers, CPF, CEP and Brazilian street addresses when documents are loaded.
-- **Degraded mode:** without embeddings the app sends every document to the model.
-- **Fault tolerance:** LLM calls are retried once, Gemini falls back to Groq, and a rate limit returns HTTP 429.
-- **Cost Visibility:** `tiktoken`-based token/cost accounting across retrieval and generation.
-- **Optional Observability:** One-line integration with Arize Phoenix for workflow tracing.
-- **CI/CD:** GitHub Actions pipeline with ruff linting; architecture decisions captured in `docs/adr/`.
-
----
-
-## Evaluation & Observability
-
-**Golden-set evaluation** (`evals/`). `golden_set.jsonl` holds 12 questions: 5 factual, 3 hallucination traps (invented PhD, invented employer, a PR claimed as merged), 2 out-of-scope and 2 prompt-injection cases. `evals/run_eval.py` posts each question to a running API and scores the answer with deterministic string checks: required facts present, forbidden claims absent, refusal when the question should be declined. It reports pass rate, per-category results and p50/p95 latency, and exits non-zero below `--min-pass-rate`, so a chunking or prompt change can be compared before and after.
+With Docker:
 
 ```bash
-python -m evals.run_eval --base-url http://localhost:8000 --out evals/last_run.json
-python -m evals.run_eval --replay evals/last_run.json   # re-score saved answers, no network
+docker compose up --build
 ```
 
-Limits: the checks are string matches, not an LLM judge, so they only catch what the case author anticipated; a live run needs the an LLM key on the server, so CI tests the scoring logic and not live answer quality.
-
-**Structured logs with per-stage latency.** Logs are JSON; `stage_timer` (`src/utils/timing.py`) adds a line per stage (`hyde_llm`, `vector_search`, `graph_retrieval`, `relevance_judge_llm`, `rerank`, `answer_llm`, plus `query_total` at the API) with `stage`, `duration_ms` and `outcome`. The primary `/query` path does not log query text.
-
----
-
-## Tech Stack
-
-| Layer              | Technology                                                  |
-| :----------------- | :---------------------------------------------------------- |
-| Language           | Python 3.11+                                                |
-| API Framework      | FastAPI + uvicorn                                           |
-| Orchestration      | LlamaIndex Workflows (event-driven, `Context`-based steps) + LangChain LCEL (alternative engine) |
-| Vector Search      | In memory, cosine similarity (NumPy), dense only |
-| Response Cache     | In memory, exact match on question + version, 1 hour |
-| Embeddings         | Gemini `gemini-embedding-001`, no local model |
-| Reranker           | `BAAI/bge-reranker-v2-m3` (FlagEmbedding), optional — off by default |
-| LLM                | Gemini Flash-Lite when `GEMINI_API_KEY` is set, with Groq as fallback; otherwise Groq `gpt-oss-120b` (answers) and `gpt-oss-20b` (HyDE, judgment) |
-| Config             | Pydantic v2 / pydantic-settings                             |
-| Resilience         | tenacity (exponential backoff)                              |
-| Observability      | Arize Phoenix (optional)                                    |
-| Tooling            | ruff, pytest                                                 |
-| Infrastructure     | Docker & Docker Compose                                     |
-
----
-
-## Architecture
-
-### Component Flow
-
-```mermaid
-graph TD
-    A["portfolio/*.md"] --> B["PIIMasker → chunking"]
-    B --> C["In-memory index<br/>(Gemini embeddings)"]
-    Q["Query (API/CLI)"] --> D{"In-memory cache<br/>(exact match)"}
-    D -->|miss| E["Retrieval Workflow<br/>(HyDE, judgment, refine loop)"]
-    C --> E
-    E --> F["LLM answer (+ sources)"]
-```
-
-### Retrieval Pipeline (LLM Query Path)
-
-```mermaid
-flowchart TD
-    A["query"] --> B{"response cache lookup<br/>exact match on query text"}
-    B -->|hit| Z["cached answer"]
-    B -->|miss| C["HyDE: generate hypothetical document → embed"]
-    C --> D["vector search<br/>dense, max 2 chunks per document"]
-    D --> E["relevance judgment"]
-    E -->|refine| C
-    E -->|pass| F["cross-encoder rerank → LongContextReorder"]
-    F --> G["LLM generation +<br/>token/cost accounting"]
-    G --> H["answer<br/>(+ cache for future identical queries)"]
-```
-
-### Benchmarks
-
-There are no published benchmark numbers yet. Latency, cost and retrieval-quality (MRR) figures were removed from this README because the repository has no evaluation harness that reproduces them; see the Roadmap item "Evaluation harness". The only measured number in this project is the memory footprint below.
-
-### Memory Footprint (Render Free Tier)
-
-Render's free tier caps a service at 512MB RSS - exceeded, the process gets
-OOM-killed before the port even opens. Two things are engineered around this:
-
-- **Reranker (`ENABLE_RERANKER`, default off):** `BAAI/bge-reranker-v2-m3` is
-  ~2GB+ resident once loaded - opt-in only.
-- **LLM client (`src/services/groq_client.py`):** `llama_index.llms.groq.Groq`
-  transitively imports `transformers` (pulling in torch, sklearn, scipy,
-  pandas) on every import - **~470-510MB RSS measured**, regardless of the
-  reranker flag, since it's the LLM class the primary `/query` path always
-  constructs. Swapped for a ~15-line wrapper around the official `groq` SDK
-  (~34MB) everywhere only `.acomplete()` is needed. Measured impact:
-  **app import RSS dropped from ~554MB to ~169MB.** `src/services/neo4j.py`
-  still uses the real llama_index `Groq` class (needed for
-  `PropertyGraphIndex`'s LLM interface) but only imports it lazily, gated
-  behind `ENABLE_NEO4J`.
-
-### Project Structure
-
-```text
-Project-Aether/
-├── main.py                          # Entry: CLI (default) or --api (uvicorn)
-├── portfolio/                       # The documents the demo answers from
-├── template.yaml                    # AWS SAM: S3-triggered processing Lambda
-├── Makefile                         # Lambda packaging for `sam build`
-├── src/
-│   ├── api/app.py                   # FastAPI: /health, /query, /query/langchain
-│   ├── config/settings.py           # Pydantic-settings, env-driven config
-│   ├── infra/aws/                   # S3 and HTTP Lambda handlers
-│   ├── core/pii.py                  # Regex PII masker (email, phone, CPF, CEP, address)
-│   ├── pipeline/
-│   │   ├── retrieval.py             # Retrieval workflow (HyDE, judgment, rerank)
-│   │   └── langchain_chain.py       # LangChain LCEL RAG chain (alternative to retrieval.py)
-│   ├── services/
-│   │   ├── local_index.py            # In-memory search over portfolio/
-│   │   └── cache.py                 # In-memory response cache, exact match
-│   └── utils/                       # Logger, token counter
-├── docs/adr/                        # Architecture Decision Records (001–003)
-├── infra/terraform/                 # VPC + ECS Fargate + Lambda/API Gateway IaC (see its own README)
-├── services/
-│   ├── go/                          # Go microservices (gateway, scraper, websocket)
-│   └── django/document_registry/    # Django REST Framework document tagging/review API (see its own README)
-├── tests/                           # pytest suite (isolated via mocking)
-├── Dockerfile
-├── docker-compose.yml               # api
-├── .env.example
-└── .github/workflows/ci.yml
-```
-
-### Infrastructure as Code
-
-`template.yaml` (AWS SAM) runs a Lambda on each `.md` or `.txt` upload: it masks
-personal data, splits the text and writes the chunks to `processed/` in the same
-bucket. `infra/terraform/` provisions an ECS Fargate deployment of the API and an
-IAM-protected HTTP endpoint for the same processing. Neither has been applied to
-a real AWS account from this repository, and the live demo does not use them.
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Docker & Docker Compose
-- Python 3.11+
-- Groq API key (free tier); a Gemini API key enables vector search
-
-### Installation
+Or without it:
 
 ```bash
-git clone <REPOSITORY_URL>
-cd Project-Aether
-
 pip install -r requirements.txt
-
-cp .env.example .env
-# Set GROQ_API_KEY and, for vector search, GEMINI_API_KEY
+python main.py --api   # leave out --api to ask questions in the terminal
 ```
 
-### Running the Full Stack (Docker)
-
-```bash
-docker compose up -d --build
-```
-
-This starts the FastAPI API on `:8000`.
-
-### Running Locally
-
-**Change what it knows:** edit the files in `portfolio/` and restart.
-
-**Serve the API:**
-
-```bash
-python main.py --api
-```
-
-Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
-
-### Example API Request
+Open `http://localhost:8000/ui/`, or call the API:
 
 ```bash
 curl -X POST http://localhost:8000/query \
   -H "Content-Type: application/json" \
-  -d '{"query": "What is this project?"}'
+  -d '{"query": "How does Project Aether search its documents?"}'
 ```
 
-Response includes the generated answer and a `from_cache` flag indicating whether the result was served from the response cache.
+The response has the `answer`, a `from_cache` flag and `source_nodes`, the file names of the documents sent to the model.
 
-### Running Tests
+To answer from other documents, change the Markdown files in `portfolio/` and restart.
+
+### API
+
+| Route | What it does |
+| :--- | :--- |
+| `POST /query` | Answers a question of up to 1,000 characters. |
+| `POST /query/langchain` | Same request and response through a simpler LangChain chain. Off by default. |
+| `GET /health` | Says whether the service is up and search is ready. |
+| `GET /ui/`, `GET /docs` | Demo page and OpenAPI docs. |
+
+### Settings
+
+Set these in `.env` or as environment variables.
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `GEMINI_API_KEY` | | Enables vector search and makes Gemini the main model. |
+| `GROQ_API_KEY` | | Groq models: the fallback, or the only provider without a Gemini key. |
+| `PORTFOLIO_MODE` | `false` | Answers as the portfolio assistant and declines other topics. The demo uses `true`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model for every step that calls a model. |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini model for the embeddings. |
+| `PORTFOLIO_DIR` | `portfolio/` | Folder with the Markdown documents. |
+| `CONTEXT_CHUNKS` | `5` | Chunks sent to the model. |
+| `CORS_ORIGINS` | portfolio site, localhost | Comma-separated origins that may call the API from a browser. |
+| `LOG_LEVEL` | `INFO` | Level of the JSON logs. |
+| `DEBUG` | `false` | Puts error details in API responses. |
+
+### Optional stages
+
+All are off by default, and the demo does not use them.
+
+| Setting | Stage |
+| :--- | :--- |
+| `ENABLE_LANGCHAIN_ENGINE=true` | The LangChain chain behind `/query/langchain`. Needs a Groq key. |
+| `ENABLE_RERANKER=true` | Cross-encoder reranking with `BAAI/bge-reranker-v2-m3`. Needs more than 2 GB of memory. |
+| `ENABLE_NEO4J=true` | Adds context from an existing Neo4j graph (`NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE`). Nothing here fills that graph. |
+| `PHOENIX_COLLECTOR_ENDPOINT` | Arize Phoenix tracing under `python main.py`, once `llama-index-callbacks-arize-phoenix` is installed. |
+
+## Tests and evaluation
 
 ```bash
-pytest tests/
+pytest
+ruff check .
+mypy src/ main.py
 ```
 
-The suite covers retrieval, the local index, the cache and the API, with extensive mocking for full isolation.
+CI runs all three on pushes to `main` and on pull requests. The unit tests mock the models.
 
----
+Answer quality is checked separately, with 12 questions in [`evals/`](evals/): 5 factual, 3 with false premises (such as an invented PhD), 2 out of scope and 2 prompt injections. The script posts them to a running server and checks each answer for required and forbidden text.
 
-## Configuration & Environment Variables
+```bash
+python -m evals.run_eval --base-url http://localhost:8000 --out evals/last_run.json
+python -m evals.run_eval --replay evals/last_run.json   # score saved answers again, offline
+```
 
-Copy `.env.example` to `.env` and adjust for your environment.
+These are string checks, so they catch only what the question's author anticipated. CI tests the scoring code, not live answers.
 
-| Variable                    | Default                    | Description                                          |
-| :-------------------------- | :------------------------- | :--------------------------------------------------- |
-| `GROQ_API_KEY`              | *(required)*               | Groq credentials for the retrieval LLMs.             |
-| `GEMINI_API_KEY`            | *(optional)*               | Makes Gemini the primary LLM, Groq the fallback, and enables vector search. |
-| `GEMINI_MODEL`              | `gemini-3.5-flash-lite`    | Gemini model id.                                     |
-| `PORTFOLIO_DIR`             | `portfolio/`               | Markdown documents to answer from.                   |
-| `EMBEDDING_MODEL`           | `gemini-embedding-001`     | Gemini embedding model id.                           |
-| `PORTFOLIO_MODE`            | `false`                    | Answer as the portfolio assistant, with its scope and safety prompt. `true` in `render.yaml`. |
-| `ENABLE_RERANKER`           | `false`                    | Enable the `BAAI/bge-reranker-v2-m3` cross-encoder stage (needs ~2GB+ RAM headroom). |
-| `LOG_LEVEL`                 | `INFO`                     | Logging verbosity.                                   |
-| `PHOENIX_COLLECTOR_ENDPOINT`| `http://localhost:6006`    | Arize Phoenix collector endpoint (observability).    |
-| `DEBUG`                     | `false`                    | When `true`, surfaces detailed error payloads.       |
+Each stage of a question logs its duration as JSON (`hyde_llm`, `vector_search`, `relevance_judge_llm`, `answer_llm` and so on).
 
----
+## Limits
 
-## API Reference
+- A model writes the answers and can be wrong. The sources are there to check.
+- Six short documents, one chunk each, would fit in a single prompt. The search shows the technique; this corpus does not need it.
+- Vectors, cached answers and rate limits live in one process. A restart clears them, and several instances would not share them.
+- The project used Chroma Cloud and Redis until December 2026. [ADR 004](docs/adr/004-In-Memory-Search-and-Cache.md) explains the change.
+- The AWS code has not been applied to a real account from this repository, and the demo does not use it.
 
-| Method | Route            | Description                                                      |
-| :----- | :--------------- | :--------------------------------------------------------------- |
-| `GET`  | `/health`        | Service health + retrieval-readiness probe.                     |
-| `POST` | `/query`         | Executes the retrieval pipeline; returns answer + `from_cache`.  |
-| `POST` | `/query/langchain` | Same, through the LangChain chain; off unless `ENABLE_LANGCHAIN_ENGINE`. |
+## What is in the repository
 
----
+| Path | Contents |
+| :--- | :--- |
+| `src/api/` | FastAPI app and the built demo page. |
+| `src/pipeline/` | The LlamaIndex workflow and the LangChain chain. |
+| `src/services/` | Search index, cache, model clients and Neo4j. |
+| `src/core/pii.py` | Personal data masking. |
+| `src/retrieval/`, `scripts/` | A LoRA reranker class and its training script. No trained adapter is included, and the API does not use them. |
+| `src/infra/aws/`, `template.yaml` | Lambda that masks and chunks each text file uploaded to S3 (AWS SAM). |
+| `infra/terraform/` | ECS Fargate for the API, and an HTTP endpoint for the same Lambda code. [README](infra/terraform/README.md) |
+| `frontend/` | React source of the demo page. After `npm run build`, copy `dist/` over `src/api/static/`. |
+| `services/django/` | Separate Django REST API to tag and review documents. [README](services/django/document_registry/README.md) |
+| `services/go/` | Three Go prototypes: gateway, scraper and WebSocket. [README](services/go/README.md) |
+| `docs/adr/` | Architecture decision records. |
 
-## Roadmap
+## License
 
-- **Streaming responses** over SSE for the `/query` endpoint.
-- **Chunk-level source citations** with confidence scores in API responses.
-- **Retrieval hit-rate** and answer faithfulness in the evaluation.
+[Apache 2.0](LICENSE)

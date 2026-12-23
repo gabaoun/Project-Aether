@@ -3,9 +3,9 @@
 Live:    python -m evals.run_eval --base-url http://localhost:8000 --out evals/last_run.json
 Replay:  python -m evals.run_eval --replay evals/last_run.json     (no network)
 
-The live run needs a deployed index with the portfolio documents ingested, plus
-LLM credentials on the server side. Cache hits are reported but not
-excluded: add a unique suffix to questions if you want to bypass the cache.
+The live run needs a server with an LLM key and PORTFOLIO_MODE=true, the mode
+whose rules the golden set checks. Answers cached in the last hour are scored
+like new ones and lower the latency figures; restart the server to clear them.
 Exit code 1 when pass_rate < --min-pass-rate, so it can gate a change.
 """
 

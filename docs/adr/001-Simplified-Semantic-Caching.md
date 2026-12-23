@@ -1,7 +1,8 @@
 # ADR 001: Simplified Semantic Caching with Redis
 
 ## Status
-Accepted
+Superseded by [ADR 004](004-In-Memory-Search-and-Cache.md) in December 2026.
+Despite the title, this cache matched the exact question text and was never semantic.
 
 ## Context
 RAG systems can be slow and expensive if the same queries are sent to the LLM repeatedly. We need a way to cache responses for identical or highly similar queries.
