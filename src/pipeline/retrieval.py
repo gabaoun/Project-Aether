@@ -12,12 +12,17 @@ from llama_index.core.workflow import (
     Workflow,
     step,
 )
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 from src.config.settings import settings
 from src.models.exceptions import RetrievalException
 from src.services.chroma import ChromaService
-from src.services.groq_client import LightweightGroqLLM
+from src.services.llm import LLMRateLimitError, build_llm
 from src.services.neo4j import Neo4jService
 from src.services.redis import SemanticCache
 from src.utils.logger import logger
@@ -48,10 +53,15 @@ class RetrievalWorkflow(Workflow):
     Workflow for RAG retrieval with query transformation, reranking, and cache checks using Chroma Cloud.      
     """
     def __init__(self, chroma_service: ChromaService, neo4j_service: Neo4jService | None = None, reranker=None, **kwargs: Any) -> None:
+        # Room for a Gemini timeout (20s) followed by the Groq fallback (25s).
+        kwargs.setdefault("timeout", 75.0)
         super().__init__(**kwargs)
         self.chroma_service = chroma_service
         self.neo4j_service = neo4j_service or Neo4jService()
-        self.llm = LightweightGroqLLM(model="openai/gpt-oss-120b", api_key=settings.groq_api_key)
+        self.llm = build_llm("openai/gpt-oss-120b")
+        # HyDE, judgment and rewrite run on a smaller model so they don't eat
+        # the answer model's per-minute token budget.
+        self.helper_llm = build_llm("openai/gpt-oss-20b")
         self.reranker = reranker or self._build_reranker()
         self.reorder = LongContextReorder()
         self.cache = SemanticCache()
@@ -73,10 +83,16 @@ class RetrievalWorkflow(Workflow):
             logger.warning("FlagEmbeddingReranker not available. Skipping reranking.")
             return None
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+    @retry(
+        stop=stop_after_attempt(2),
+        wait=wait_exponential(multiplier=1, min=1, max=4),
+        retry=retry_if_not_exception_type(LLMRateLimitError),
+        reraise=True,
+    )
     async def _call_llm_with_retry(self, prompt: str, stage: str = "llm_call"):
+        llm = self.llm if stage == "answer_llm" else self.helper_llm
         with stage_timer(stage):
-            response = await self.llm.acomplete(prompt)
+            response = await llm.acomplete(prompt)
         self.token_counter.log_cost("RetrievalLLM", prompt, response.text)
         return response
 
@@ -120,9 +136,15 @@ class RetrievalWorkflow(Workflow):
     async def retrieve_context(self, ctx: Context, ev: QueryTransformedEvent) -> ContextRetrievedEvent:
         ctx.write_event_to_stream(StreamingStatusEvent(status="Retrieving context from Chroma Cloud..."))
 
-        # Using Chroma Cloud Hybrid Search
+        # The reranker needs a wide candidate set; without it every result goes
+        # straight into the answer prompt.
+        n_results = 20 if self.reranker else settings.context_chunks
+        # embedding_strs carries the HyDE passage (or the rewritten query).
+        search_text = "\n".join(
+            s for s in ev.query_bundle.embedding_strs if not s.strip().startswith("N/A")
+        )
         with stage_timer("vector_search") as fields:
-            results = await self.chroma_service.hybrid_search(ev.query_bundle.query_str, n_results=20)
+            results = await self.chroma_service.hybrid_search(search_text, n_results=n_results)
             fields["results"] = len(results)
 
         from llama_index.core.schema import TextNode
@@ -187,7 +209,11 @@ class RetrievalWorkflow(Workflow):
             refine_prompt = f"Rewrite the query '{ev.query_bundle.query_str}' to be more specific for better search results."
             try:
                 new_query_resp = await self._call_llm_with_retry(refine_prompt, stage="query_refine_llm")
-                new_bundle = QueryBundle(query_str=new_query_resp.text)
+                # Search with the rewrite, but keep answering the question asked.
+                new_bundle = QueryBundle(
+                    query_str=ev.query_bundle.query_str,
+                    custom_embedding_strs=[ev.query_bundle.query_str, new_query_resp.text],
+                )
                 return QueryTransformedEvent(query_bundle=new_bundle, loops=ev.loops + 1)
             except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
                 logger.error(f"[RETRIEVAL] Error refining query: {e}")
@@ -253,6 +279,8 @@ class RetrievalWorkflow(Workflow):
             answer = strip_unsourced_links(response.text, context_str)
             self.cache.set_cache(ev.query_bundle.query_str, answer)
             return StopEvent(result={"answer": answer, "source_nodes": final_nodes, "from_cache": False})
+        except LLMRateLimitError:
+            raise
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"[RETRIEVAL] Answer generation failed: {e}")
             raise RetrievalException(f"Failed to generate answer: {e}")

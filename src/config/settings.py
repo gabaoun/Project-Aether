@@ -7,6 +7,12 @@ class Settings(BaseSettings):
     Configuration settings for Project Aether.
     """
     groq_api_key: str | None = None
+    # Optional. When set, Gemini answers and Groq becomes the fallback.
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    # Chunks sent to the answer LLM. Groq's free tier allows 8K tokens/minute
+    # per model, so context size decides how many questions fit in a minute.
+    context_chunks: int = 5
     # Only used by scripts/migrate_to_chroma.py (the one-time Qdrant -> Chroma
     # Cloud migration) - the live app runs on Chroma exclusively, see below.
     qdrant_url: str = "http://localhost:6333"

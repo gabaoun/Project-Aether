@@ -5,6 +5,7 @@ import redis
 from llama_index.core.workflow import StartEvent, StopEvent
 
 from src.pipeline.retrieval import QueryTransformedEvent, RetrievalWorkflow
+from src.services.llm import LLMRateLimitError, is_rate_limit
 
 
 @pytest.fixture(autouse=True)
@@ -83,3 +84,20 @@ async def test_full_workflow_run_is_a_valid_event_graph(mocker):
 
     assert result["from_cache"] is False
     assert "C++" in result["answer"]
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_answer_is_detectable_from_workflow_run(mocker):
+    mock_chroma = MagicMock()
+    mock_chroma.hybrid_search = AsyncMock(return_value=[
+        {"id": "d_0", "content": "text", "metadata": {}, "score": 0.1},
+    ])
+    wf = RetrievalWorkflow(chroma_service=mock_chroma, reranker=None)
+    mocker.patch.object(wf.cache, 'get_cache', return_value=None)
+    mocker.patch.object(wf.llm, 'acomplete', AsyncMock(side_effect=LLMRateLimitError("quota")))
+    mocker.patch.object(wf.helper_llm, 'acomplete', AsyncMock(return_value=MagicMock(text="YES")))
+
+    with pytest.raises(Exception) as excinfo:
+        await wf.run(query="anything")
+
+    assert is_rate_limit(excinfo.value)

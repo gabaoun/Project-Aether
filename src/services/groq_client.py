@@ -31,7 +31,9 @@ class _CompletionResult:
 class LightweightGroqLLM:
     def __init__(self, model: str, api_key: str | None) -> None:
         self.model = model
-        self._client = AsyncGroq(api_key=api_key)
+        # No SDK retries: on a 429 they sleep for Retry-After, which outlasts the
+        # workflow's 45s timeout and turns a rate limit into an opaque 500.
+        self._client = AsyncGroq(api_key=api_key, max_retries=0, timeout=25.0)
 
     async def acomplete(self, prompt: str) -> _CompletionResult:
         response = await self._client.chat.completions.create(

@@ -157,71 +157,39 @@ class ChromaService:
             )
             logger.info(f"Upserted {len(ids)} chunks to Chroma collection '{self.collection_name}'.")
 
-    async def hybrid_search(self, query: str, n_results: int = 5) -> list[dict[str, Any]]:
+    async def hybrid_search(
+        self, query: str, n_results: int = 5, max_per_doc: int = 2
+    ) -> list[dict[str, Any]]:
         """
-        Performs hybrid search (dense + sparse) with RRF and GroupBy deduplication.
+        Dense vector search (Chroma Cloud Qwen embeddings), capped per source
+        document so one long file cannot fill the whole context.
+
+        Despite the name (kept for callers) this is not hybrid: the collection
+        has no sparse index, so there is no sparse ranking or rank fusion.
         """
         collection = self.get_collection()
-        
-        # Following https://docs.trychroma.com/cloud/search-api/hybrid-search.md
-        # and https://docs.trychroma.com/cloud/search-api/group-by.md
-        
-        try:
-            results = collection.query(
-                query_texts=[query],
-                n_results=n_results,
-                include=["documents", "metadatas", "distances"],
-                # groupby is a feature of Chroma Cloud - the local SDK's type
-                # stub doesn't declare these params, but Cloud passes them
-                # through server-side; the except below handles SDKs that don't.
-                group_by="source_doc_id",  # type: ignore[call-arg]
-                group_limit=1  # type: ignore[call-arg]
-            )
-            assert results['ids'] is not None and results['documents'] is not None
-            assert results['metadatas'] is not None and results['distances'] is not None
+        results = collection.query(
+            query_texts=[query],
+            n_results=n_results * 3,
+            include=["documents", "metadatas", "distances"],
+        )
+        assert results['ids'] is not None and results['documents'] is not None
+        assert results['metadatas'] is not None and results['distances'] is not None
 
-            processed_results = []
-            for i in range(len(results['ids'][0])):
-                processed_results.append({
-                    "id": results['ids'][0][i],
-                    "content": results['documents'][0][i],
-                    "metadata": results['metadatas'][0][i],
-                    "score": results['distances'][0][i]
-                })
-            return processed_results
-            
-        except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
-            logger.warning(f"Chroma Cloud specialized query failed, falling back to manual GroupBy: {e}")
-            # Fallback to standard query if SDK doesn't support group_by yet or it's not a Cloud collection
-            results = collection.query(
-                query_texts=[query],
-                n_results=n_results * 2,
-                include=["documents", "metadatas", "distances"]
-            )
-            assert results['ids'] is not None and results['documents'] is not None
-            assert results['metadatas'] is not None and results['distances'] is not None
-
-            seen_docs = {}
-            processed_results = []
-
-            for i in range(len(results['ids'][0])):
-                doc_id = results['ids'][0][i]
-                metadata = results['metadatas'][0][i]
-                content = results['documents'][0][i]
-                distance = results['distances'][0][i]
-                
-                source_doc_id = metadata.get('source_doc_id', doc_id)
-                
-                if source_doc_id not in seen_docs:
-                    seen_docs[source_doc_id] = {
-                        "id": doc_id,
-                        "content": content,
-                        "metadata": metadata,
-                        "score": distance
-                    }
-                    processed_results.append(seen_docs[source_doc_id])
-                    
-                if len(processed_results) >= n_results:
-                    break
-                    
-            return processed_results
+        per_doc: dict[Any, int] = {}
+        processed_results: list[dict[str, Any]] = []
+        for i, chunk_id in enumerate(results['ids'][0]):
+            metadata = results['metadatas'][0][i] or {}
+            source = metadata.get('source_doc_id', chunk_id)
+            if per_doc.get(source, 0) >= max_per_doc:
+                continue
+            per_doc[source] = per_doc.get(source, 0) + 1
+            processed_results.append({
+                "id": chunk_id,
+                "content": results['documents'][0][i],
+                "metadata": metadata,
+                "score": results['distances'][0][i],
+            })
+            if len(processed_results) == n_results:
+                break
+        return processed_results

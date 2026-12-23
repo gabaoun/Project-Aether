@@ -15,7 +15,7 @@
 
 > **🌟 If you find this project useful, please consider giving it a star! It helps the project grow.**
 
-Event-driven **Retrieval-Augmented Generation (RAG)** search engine built on Python and LlamaIndex Workflows. Aether ingests documents through a privacy-first pipeline (PII masking → chunking → LLM metadata enrichment → hybrid vector storage), then answers queries through a high-precision retrieval stack.
+Event-driven **Retrieval-Augmented Generation (RAG)** search engine built on Python and LlamaIndex Workflows. Aether ingests documents through a privacy-first pipeline (PII masking → chunking → LLM metadata enrichment → vector storage), then answers queries through a multi-step retrieval stack.
 
 **Live demo:** [project-aether.onrender.com/ui](https://project-aether-izd2.onrender.com/ui/) — free-tier Render deploy.
 
@@ -36,7 +36,7 @@ docker-compose up -d
 
 - **Dual Orchestration Engines:** the primary retrieval path is a LlamaIndex `Workflow` (HyDE, relevance judgment, reranking); a parallel LangChain LCEL chain (`src/pipeline/langchain_chain.py`, exposed at `POST /query/langchain`) reuses the same Chroma Cloud index for a directly comparable RetrievalQA implementation — same data, two orchestration libraries.
 - **Event-Driven Ingestion:** LlamaIndex `Workflow` orchestration — documents are loaded, masked for PII, chunked, metadata-enriched by an LLM, and indexed into Chroma Cloud asynchronously (RQ background jobs persisted in PostgreSQL).
-- **Hybrid Vector Search & GraphRAG:** Chroma Cloud dense (Qwen) + sparse (Splade) embeddings with RRF fusion, integrated with Neo4j Knowledge Graphs for graph-based contextual enrichment.
+- **Vector Search & optional GraphRAG:** Chroma Cloud dense (Qwen) embeddings, capped per source document; an optional Neo4j Knowledge Graph stage (off by default) adds graph context.
 - **High-Precision Retrieval & PEFT Reranking:** HyDE (Hypothetical Document Embeddings), multi-hop query refinement with relevance judgment, `LongContextReorder`, and PEFT/LoRA fine-tuned cross-encoder reranking (`BAAI/bge-reranker-v2-m3`).
 - **Response Caching:** Redis-backed cache keyed by exact query string that bypasses LLM computation on repeat questions — cutting token cost and latency.
 - **PII Compliance Layer:** Regex-based masker sanitizes emails and phone numbers before documents enter the index.
@@ -70,13 +70,13 @@ Limits: the checks are string matches, not an LLM judge, so they only catch what
 | Language           | Python 3.11+                                                |
 | API Framework      | FastAPI + uvicorn                                           |
 | Orchestration      | LlamaIndex Workflows (event-driven, `Context`-based steps) + LangChain LCEL (alternative engine) |
-| Vector Store       | Chroma Cloud (`chromadb>=0.6.0`) — hybrid dense+sparse, RRF |
+| Vector Store       | Chroma Cloud (`chromadb>=0.6.0`), dense search |
 | Response Cache     | Redis 7 (exact-match on query string)                       |
 | Job Queue          | RQ (`src/infra/queue.py`, `src/worker.py`)                  |
 | Persistence        | PostgreSQL 15 + SQLAlchemy (job/document records)           |
-| Embeddings         | Chroma Cloud server-side Qwen/Splade (dense+sparse) — no local model |
+| Embeddings         | Chroma Cloud server-side Qwen (dense), no local model |
 | Reranker           | `BAAI/bge-reranker-v2-m3` (FlagEmbedding), optional — off by default |
-| LLM                | Groq (Llama 3.3 70B for retrieval, Llama 3.1 8B for metadata enrichment) |
+| LLM                | Gemini Flash-Lite when `GEMINI_API_KEY` is set, with Groq as fallback; otherwise Groq `gpt-oss-120b` (answers) and `gpt-oss-20b` (HyDE, judgment, enrichment) |
 | Config             | Pydantic v2 / pydantic-settings                             |
 | Resilience         | tenacity (exponential backoff)                              |
 | Observability      | Arize Phoenix (optional)                                    |
@@ -94,13 +94,13 @@ graph TD
     A["CLI / API"] --> B["FastAPI (src/api)"]
     B --> C["Ingestion Workflow<br/>(RQ worker)"]
     C --> D["PIIMasker → chunking → LLM enrich"]
-    D --> E["Chroma Cloud<br/>(dense + sparse)"]
+    D --> E["Chroma Cloud<br/>(dense)"]
     E --> F["Retrieval Workflow<br/>(HyDE, rerank, refine loop)"]
 
     Q["Query (API/CLI)"] --> G["Response Cache (Redis, exact match)"]
     G --> H["Relevance judgment"]
     H --> F
-    F --> I["Groq answer (+ sources)"]
+    F --> I["LLM answer (+ sources)"]
 ```
 
 ### Retrieval Pipeline (LLM Query Path)
@@ -110,11 +110,11 @@ flowchart TD
     A["query"] --> B{"response cache lookup<br/>exact match on query text"}
     B -->|hit| Z["cached answer"]
     B -->|miss| C["HyDE: generate hypothetical document → embed"]
-    C --> D["hybrid vector search<br/>dense + sparse, RRF fusion"]
+    C --> D["vector search<br/>dense, max 2 chunks per document"]
     D --> E["relevance judgment"]
     E -->|refine| C
     E -->|pass| F["cross-encoder rerank → LongContextReorder"]
-    F --> G["Groq generation +<br/>token/cost accounting"]
+    F --> G["LLM generation +<br/>token/cost accounting"]
     G --> H["answer<br/>(+ cache for future identical queries)"]
 ```
 
@@ -154,7 +154,7 @@ Project-Aether/
 │   │   ├── retrieval.py             # Retrieval workflow (HyDE, judgment, rerank)
 │   │   └── langchain_chain.py       # LangChain LCEL RAG chain (alternative to retrieval.py)
 │   ├── services/
-│   │   ├── chroma.py                # Chroma Cloud adapter (hybrid collection)
+│   │   ├── chroma.py                # Chroma Cloud adapter (dense search)
 │   │   └── redis.py                 # Response cache, exact-match (degraded-mode aware)
 │   ├── infra/queue.py               # RQ queue wiring
 │   ├── jobs/ingestion.py            # Background ingestion job
@@ -256,10 +256,12 @@ Copy `.env.example` to `.env` and adjust for your environment.
 | Variable                    | Default                    | Description                                          |
 | :-------------------------- | :------------------------- | :--------------------------------------------------- |
 | `GROQ_API_KEY`              | *(required)*               | Groq credentials for retrieval & enrichment LLMs.    |
+| `GEMINI_API_KEY`            | *(optional)*               | Makes Gemini the primary LLM, Groq the fallback.     |
+| `GEMINI_MODEL`              | `gemini-3.5-flash-lite`    | Gemini model id.                                     |
 | `CHROMA_API_KEY`            | *(required)*               | Chroma Cloud API key.                                |
 | `CHROMA_TENANT`             | *(required)*               | Chroma Cloud tenant ID.                              |
 | `CHROMA_DATABASE`           | `RAGabaoun`                | Chroma Cloud database name.                          |
-| `CHROMA_COLLECTION`         | `project_aether_docs`      | Vector collection name (dense + sparse config).      |
+| `CHROMA_COLLECTION`         | `project_aether_docs`      | Vector collection name.                              |
 | `REDIS_HOST`                | `localhost`                | Redis host for the response cache.                     |
 | `REDIS_PORT`                | `6379`                     | Redis port.                                          |
 | `REDIS_PASSWORD`            | *(none)*                   | Redis auth password (required by managed providers like Upstash). |

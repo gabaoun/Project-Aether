@@ -17,6 +17,7 @@ from src.infra.queue import get_queue
 from src.models.db import IngestionJob
 from src.pipeline.retrieval import RetrievalWorkflow
 from src.services.chroma import ChromaService
+from src.services.llm import is_rate_limit
 from src.utils.logger import logger
 from src.utils.timing import stage_timer
 
@@ -204,6 +205,12 @@ async def query_docs(request: Request, body: QueryRequest):
     except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
         # Log the length, not the text: queries can contain personal data.
         logger.error(f"Query failed (query length {len(body.query)}): {e}")
+        if is_rate_limit(e):
+            raise HTTPException(
+                status_code=429,
+                detail="The free model quota is used up for now. Please try again in a minute.",
+                headers={"Retry-After": "60"},
+            )
         detail = str(e) if settings.debug else "An error occurred during query processing."
         raise HTTPException(status_code=500, detail=detail)
 
