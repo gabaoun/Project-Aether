@@ -1,82 +1,108 @@
-import { useState } from 'react'
-import SearchForm from './components/SearchForm.jsx'
-import ExampleQuestions from './components/ExampleQuestions.jsx'
-import AnswerCard from './components/AnswerCard.jsx'
+import { useEffect, useRef, useState } from 'react'
+import AskForm from './components/AskForm.jsx'
+import Documents from './components/Documents.jsx'
+import HowItWorks from './components/HowItWorks.jsx'
+import Reply, { Answer } from './components/Reply.jsx'
 import { useAetherQuery } from './hooks/useAetherQuery.js'
+import { EXAMPLES, REPO } from './content.js'
 
 export default function App() {
-  const [query, setQuery] = useState('')
-  const { ask, answer, sources, fromCache, loading, error } = useAetherQuery()
+  const [question, setQuestion] = useState('')
+  const { ask, cancel, current, earlier } = useAetherQuery()
+  const label = useRef(null)
+  const status = current?.status ?? 'idle'
 
   function handleAsk(text) {
     const trimmed = text.trim()
     if (!trimmed) return
-    setQuery(trimmed)
+    setQuestion('')
     ask(trimmed)
   }
 
+  function handleCancel() {
+    setQuestion((typed) => typed || current.question)
+    cancel()
+    document.getElementById('question')?.focus()
+  }
+
+  // Bring the reply into view when it opens off screen.
+  useEffect(() => {
+    if (!current?.id) return
+    const { top } = label.current.querySelector('.reply').getBoundingClientRect()
+    if (top >= 0 && top < window.innerHeight * 0.7) return
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    label.current.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' })
+  }, [current?.id])
+
+  const suggestions = EXAMPLES.filter((q) => q !== current?.question && !earlier.some((e) => e.question === q))
+
   return (
-    <main>
-      <header>
-        <div className="header-top">
-          <div className="logo-badge">
-            <div className="logo-icon">
-              <svg viewBox="0 0 24 24">
-                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
-              </svg>
-            </div>
-            Project Aether
+    <>
+      <div className={`wall wall-${status}`}>
+        <header className="top">
+          <a className="wordmark" href="./">Project Aether</a>
+          <nav aria-label="Project links">
+            <a href="#how">How it works</a>
+            <a href={REPO} target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a href="/docs" target="_blank" rel="noopener noreferrer">API docs</a>
+          </nav>
+        </header>
+
+        <main className="room">
+          <div className="intro">
+            <h1>Ask about Gabriel Penha</h1>
+            <p>
+              Gabriel is a backend developer working with Python, FastAPI and AI.
+              Aether, built by Gabriel, answers from six documents and shows
+              which ones it read.
+            </p>
           </div>
-          <div className="nav-links">
-            <a
-              className="nav-link"
-              href="https://github.com/gabaoun/Project-Aether"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              GitHub
-            </a>
-            <a className="nav-link" href="/docs" target="_blank" rel="noreferrer">
-              API Docs
-            </a>
+
+          <div className="label" ref={label}>
+            <AskForm asked={Boolean(current)} value={question} onChange={setQuestion} onSubmit={handleAsk} loading={status === 'loading'} />
+
+            {current && <Reply entry={current} onCancel={handleCancel} onRetry={() => handleAsk(current.question)} />}
+            <p className="visually-hidden" role="status">{status === 'done' ? 'Answer ready.' : ''}</p>
+
+            {status !== 'loading' && suggestions.length > 0 && (
+              <div className="examples">
+                <h2>{current ? 'Ask something else' : 'Or start with one of these'}</h2>
+                <ul>
+                  {suggestions.map((q) => (
+                    <li key={q}>
+                      <button type="button" onClick={() => handleAsk(q)}>
+                        {q}
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" /></svg>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {earlier.length > 0 && (
+              <div className="earlier">
+                <h2>Earlier questions</h2>
+                {earlier.map((entry) => (
+                  <details key={entry.id}>
+                    <summary>{entry.question}</summary>
+                    <Answer entry={entry} />
+                  </details>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
-        <p>
-          Event-driven RAG engine interactive live demo. Ask questions about
-          Gabriel Penha's background, architecture decisions, or tech stack.
-        </p>
-      </header>
 
-      <div className="card">
-        <SearchForm
-          query={query}
-          onQueryChange={setQuery}
-          onSubmit={handleAsk}
-          loading={loading}
-        />
-        <ExampleQuestions onPick={handleAsk} />
-
-        <div className="status">
-          {loading && (
-            <>
-              <span className="spinner" /> Thinking… (first request after
-              idle may take ~30s to wake server)
-            </>
-          )}
-          {!loading && error && <span className="status-error">{error}</span>}
-          {!loading && !error && answer && (
-            fromCache ? (
-              <span className="cache-badge">⚡ Cached</span>
-            ) : (
-              <span className="status-generated">✨ Generated</span>
-            )
-          )}
-        </div>
-
-        {answer && <AnswerCard answer={answer} sources={sources} />}
+          <Documents used={status === 'done' ? current.sources : []} />
+        </main>
       </div>
 
-      <footer>Project Aether &bull; High-Performance Event-Driven RAG Engine</footer>
-    </main>
+      <HowItWorks />
+
+      <footer className="foot">
+        <span>Project Aether by Gabriel Penha</span>
+        <span>Apache 2.0</span>
+      </footer>
+    </>
   )
 }
