@@ -50,3 +50,8 @@ variable "desired_count" {
   type        = number
   default     = 1
 }
+
+variable "documents_bucket" {
+  description = "S3 bucket the on-demand Lambda reads from and writes to (the one created by template.yaml)."
+  type        = string
+}

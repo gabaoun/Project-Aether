@@ -1,0 +1,45 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Project Aether - Serverless document processing
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 256
+
+Resources:
+  # Bucket that receives the documents and keeps the processed chunks
+  AetherDocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "aether-documents-${AWS::AccountId}-${AWS::Region}"
+
+  IngestionFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile  # copies only the files the handler imports
+    Properties:
+      CodeUri: .
+      Handler: src.infra.aws.lambda_handler.handler
+      Runtime: python3.11
+      Architectures:
+        - x86_64
+      Events:
+        DocumentUploadEvent:
+          Type: S3
+          Properties:
+            Bucket: !Ref AetherDocumentsBucket
+            Events: s3:ObjectCreated:*
+      Policies:
+        # The name is repeated instead of !Ref to avoid a circular dependency.
+        - S3CrudPolicy:
+            BucketName: !Sub "aether-documents-${AWS::AccountId}-${AWS::Region}"
+
+Outputs:
+  BucketName:
+    Description: "S3 Bucket Name for uploading documents"
+    Value: !Ref AetherDocumentsBucket
+  IngestionFunctionArn:
+    Description: "Ingestion Lambda Function ARN"
+    Value: !GetAtt IngestionFunction.Arn

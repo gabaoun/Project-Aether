@@ -17,7 +17,7 @@
 
 Event-driven **Retrieval-Augmented Generation (RAG)** search engine built on Python and LlamaIndex Workflows. Aether loads the Markdown documents in `portfolio/`, masks personal data, keeps their embeddings in memory and answers questions through a multi-step retrieval workflow.
 
-> **December 2026:** Chroma Cloud shut down and the free Redis database expired, so both left the project. Search and the answer cache now run in the app's own memory. The Chroma ingestion pipeline, the RQ worker, the job endpoints and the Lambda handlers were removed; they remain in the git history.
+> **December 2026:** Chroma Cloud shut down and the free Redis database expired, so both left the project. Search and the answer cache now run in the app's own memory. The Chroma ingestion pipeline, the RQ worker and the job endpoints were removed; they remain in the git history. The two Lambdas now mask and chunk documents in S3, with no database.
 
 **Live demo:** [project-aether.onrender.com/ui](https://project-aether-izd2.onrender.com/ui/) — free-tier Render deploy.
 
@@ -142,9 +142,12 @@ OOM-killed before the port even opens. Two things are engineered around this:
 Project-Aether/
 ├── main.py                          # Entry: CLI (default) or --api (uvicorn)
 ├── portfolio/                       # The documents the demo answers from
+├── template.yaml                    # AWS SAM: S3-triggered processing Lambda
+├── Makefile                         # Lambda packaging for `sam build`
 ├── src/
 │   ├── api/app.py                   # FastAPI: /health, /query, /query/langchain
 │   ├── config/settings.py           # Pydantic-settings, env-driven config
+│   ├── infra/aws/                   # S3 and HTTP Lambda handlers
 │   ├── core/pii.py                  # Regex PII masker (email, phone, CPF, CEP, address)
 │   ├── pipeline/
 │   │   ├── retrieval.py             # Retrieval workflow (HyDE, judgment, rerank)
@@ -154,7 +157,7 @@ Project-Aether/
 │   │   └── cache.py                 # In-memory response cache, exact match
 │   └── utils/                       # Logger, token counter
 ├── docs/adr/                        # Architecture Decision Records (001–003)
-├── infra/terraform/                 # VPC + ECS Fargate IaC (see its own README)
+├── infra/terraform/                 # VPC + ECS Fargate + Lambda/API Gateway IaC (see its own README)
 ├── services/
 │   ├── go/                          # Go microservices (gateway, scraper, websocket)
 │   └── django/document_registry/    # Django REST Framework document tagging/review API (see its own README)
@@ -167,8 +170,11 @@ Project-Aether/
 
 ### Infrastructure as Code
 
-`infra/terraform/` provisions an ECS Fargate deployment of the API. It has not
-been applied to a real AWS account. See `infra/terraform/README.md`.
+`template.yaml` (AWS SAM) runs a Lambda on each `.md` or `.txt` upload: it masks
+personal data, splits the text and writes the chunks to `processed/` in the same
+bucket. `infra/terraform/` provisions an ECS Fargate deployment of the API and an
+IAM-protected HTTP endpoint for the same processing. Neither has been applied to
+a real AWS account from this repository, and the live demo does not use them.
 
 ---
 

@@ -1,7 +1,11 @@
 # Infrastructure as Code (Terraform)
 
-Runs the FastAPI app (this repo's own `Dockerfile`) as an always-on **ECS
-Fargate** service inside a dedicated VPC with two public subnets.
+1. **ECS Fargate** runs the FastAPI app (this repo's own `Dockerfile`) as an
+   always-on service inside a dedicated VPC with two public subnets.
+2. **Lambda + API Gateway (HTTP API)** processes a document already in S3 on
+   demand (`src/infra/aws/api_trigger_handler.py`), next to the S3-triggered
+   Lambda in the AWS SAM template (`../../template.yaml`). The route requires
+   IAM authorization.
 
 This is a **demonstration IaC module**, not a drop-in production deploy - see
 the caveats in `main.tf`'s comments, in particular:
@@ -17,10 +21,10 @@ the caveats in `main.tf`'s comments, in particular:
 ```bash
 terraform init
 terraform validate
-terraform plan -var="container_image=<your-ecr-repo>:<tag>"
+terraform plan -var="container_image=<your-ecr-repo>:<tag>" -var="documents_bucket=<bucket>"
 ```
 
-`container_image` is the only required variable with no default - build and
+`container_image` and `documents_bucket` have no default - build and
 push the image first:
 
 ```bash

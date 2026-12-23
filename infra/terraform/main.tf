@@ -1,7 +1,8 @@
 # Project Aether - infrastructure as code
 #
 # Provisions the API (src/api/app.py, built via the repo's Dockerfile) as an
-# always-on ECS Fargate service.
+# always-on ECS Fargate service, and an HTTP-triggered Lambda behind API
+# Gateway that processes a document already stored in S3.
 #
 # Not yet applied against a real AWS account - written and reviewed by hand
 # (no `terraform` CLI in the authoring environment to run `init`/`validate`).
@@ -11,6 +12,10 @@ terraform {
   required_version = ">= 1.5"
 
   required_providers {
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.4"
+    }
     aws = {
       source  = "hashicorp/aws"
       version = "~> 5.0"
@@ -179,4 +184,107 @@ resource "aws_ecs_service" "api" {
     security_groups  = [aws_security_group.ecs_service.id]
     assign_public_ip = true
   }
+}
+
+# ---------------------------------------------------------------------------
+# Lambda + API Gateway: on-demand processing, alongside the
+# S3-triggered path in template.yaml.
+# ---------------------------------------------------------------------------
+
+resource "aws_iam_role" "lambda_exec" {
+  name = "${var.project_name}-lambda-exec"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_basic_execution" {
+  role       = aws_iam_role.lambda_exec.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "lambda_documents" {
+  name = "${var.project_name}-documents"
+  role = aws_iam_role.lambda_exec.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["s3:GetObject", "s3:PutObject"]
+      Resource = "arn:aws:s3:::${var.documents_bucket}/*"
+    }]
+  })
+}
+
+# The handlers only need the standard library and boto3 (part of the runtime),
+# so the package is just these source files.
+data "archive_file" "ingestion_trigger" {
+  type        = "zip"
+  output_path = "${path.module}/build/api_trigger_handler.zip"
+
+  dynamic "source" {
+    for_each = [
+      "src/__init__.py",
+      "src/core/__init__.py",
+      "src/core/pii.py",
+      "src/infra/aws/lambda_handler.py",
+      "src/infra/aws/api_trigger_handler.py",
+    ]
+    content {
+      filename = source.value
+      content  = file("${path.module}/../../${source.value}")
+    }
+  }
+}
+
+resource "aws_lambda_function" "ingestion_trigger" {
+  function_name    = "${var.project_name}-ingestion-trigger"
+  role             = aws_iam_role.lambda_exec.arn
+  handler          = "src.infra.aws.api_trigger_handler.handler"
+  runtime          = "python3.11"
+  filename         = data.archive_file.ingestion_trigger.output_path
+  source_code_hash = data.archive_file.ingestion_trigger.output_base64sha256
+  timeout          = 30
+  memory_size      = 256
+}
+
+resource "aws_apigatewayv2_api" "ingestion" {
+  name          = "${var.project_name}-ingestion-api"
+  protocol_type = "HTTP"
+}
+
+resource "aws_apigatewayv2_integration" "ingestion" {
+  api_id                 = aws_apigatewayv2_api.ingestion.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.ingestion_trigger.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "ingestion" {
+  api_id    = aws_apigatewayv2_api.ingestion.id
+  route_key = "POST /ingest-trigger"
+  # Only signed requests from IAM principals may trigger processing.
+  authorization_type = "AWS_IAM"
+  target    = "integrations/${aws_apigatewayv2_integration.ingestion.id}"
+}
+
+resource "aws_apigatewayv2_stage" "default" {
+  api_id      = aws_apigatewayv2_api.ingestion.id
+  name        = "$default"
+  auto_deploy = true
+}
+
+resource "aws_lambda_permission" "apigw" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.ingestion_trigger.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.ingestion.execution_arn}/*/*"
 }
