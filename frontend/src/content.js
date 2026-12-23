@@ -1,17 +1,16 @@
-// Facts shown on the page. Each one mirrors the backend code or portfolio/;
-// update this file when those change.
+// Facts shown on the page. Each one mirrors the backend code; update this file
+// when that changes. The documents are read from portfolio/ at build time, so
+// rebuild when they change.
 
 export const REPO = 'https://github.com/gabaoun/Project-Aether'
 const BLOB = `${REPO}/blob/main`
 
-export const DOCUMENTS = [
-  { file: '01_about.md', title: 'Profile and availability' },
-  { file: '02_experience.md', title: 'Professional experience' },
-  { file: '03_project_aether.md', title: 'Project Aether' },
-  { file: '04_projects.md', title: 'Other projects and open source' },
-  { file: '05_skills.md', title: 'Technical skills' },
-  { file: '06_education.md', title: 'Education and certifications' },
-]
+const files = import.meta.glob('../../portfolio/*.md', { query: '?raw', import: 'default', eager: true })
+
+export const DOCUMENTS = Object.keys(files).sort().map((path) => ({
+  file: path.split('/').pop(),
+  lines: files[path].trimEnd().split(/\r?\n/),
+}))
 
 export const documentUrl = (file) => `${BLOB}/portfolio/${file}`
 
@@ -22,40 +21,36 @@ export const EXAMPLES = [
   'How does Project Aether search its documents?',
 ]
 
+export const FACTS = [
+  ['limit', '10 a minute per IP'],
+  ['same question', 'saved for 1 hour'],
+  ['cold start', 'about a minute'],
+]
+
 export const STEPS = [
   {
-    id: 'cache',
-    name: 'Cache',
     title: 'Look for a saved answer',
-    text: 'If the exact same question was answered in the last hour, that answer goes straight back. The cache lives in memory and empties when the server restarts.',
+    text: 'The exact same question within the hour gets the same answer back. The cache lives in memory and empties when the server restarts.',
     source: 'src/services/cache.py',
   },
   {
-    id: 'rewrite',
-    name: 'Rewrite',
-    title: 'Imagine a good answer',
-    text: 'A model drafts the passage that would answer the question. The draft only helps the search, and you never see it. The technique is called HyDE.',
+    title: 'Draft a passage to search with',
+    text: 'A model writes the passage that would answer the question (HyDE). It is only used for the search.',
     source: 'src/pipeline/retrieval.py',
   },
   {
-    id: 'search',
-    name: 'Search',
     title: 'Find the closest passages',
-    text: 'Gemini embeddings turn the text into vectors, and cosine similarity ranks the passages. At most five go forward, two per document. There is no vector database.',
+    text: 'Gemini embeddings and cosine similarity, in memory. At most five passages go forward, two per document. If embeddings are down, all the documents do.',
     source: 'src/services/local_index.py',
   },
   {
-    id: 'check',
-    name: 'Check',
     title: 'Check that they fit',
-    text: 'A model decides whether the passages can answer the question. If they cannot, it rewrites the search once and looks again.',
+    text: 'A model decides whether the passages can answer the question. If not, it rewrites the search once and looks again.',
     source: 'src/pipeline/retrieval.py',
   },
   {
-    id: 'answer',
-    name: 'Answer',
     title: 'Write the answer',
-    text: 'Gemini writes from those passages and is told not to add anything else. If Gemini fails, Groq takes over.',
+    text: 'Gemini writes from those passages and is told to add nothing else. If Gemini fails, Groq takes over.',
     source: 'src/services/llm.py',
   },
 ]

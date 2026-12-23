@@ -153,7 +153,7 @@ Each stage of a question logs its duration as JSON (`hyde_llm`, `vector_search`,
 | `src/retrieval/`, `scripts/` | A LoRA reranker class and its training script. No trained adapter is included, and the API does not use them. |
 | `src/infra/aws/`, `template.yaml` | Lambda that masks and chunks each text file uploaded to S3 (AWS SAM). |
 | `infra/terraform/` | ECS Fargate for the API, and an HTTP endpoint for the same Lambda code. [README](infra/terraform/README.md) |
-| `frontend/` | React source of the demo page. After `npm run build`, copy `dist/` over `src/api/static/`. |
+| `frontend/` | React source of the demo page. It includes the text of `portfolio/`, so rebuild when either changes: `npm run build`, then replace `src/api/static/` with `dist/`. |
 | `services/django/` | Separate Django REST API to tag and review documents. [README](services/django/document_registry/README.md) |
 | `services/go/` | Three Go prototypes: gateway, scraper and WebSocket. [README](services/go/README.md) |
 | `docs/adr/` | Architecture decision records. |

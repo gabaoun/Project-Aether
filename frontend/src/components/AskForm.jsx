@@ -10,7 +10,7 @@ export default function AskForm({ asked, value, onChange, onSubmit, loading }) {
     const el = field.current
     const fit = () => {
       el.style.height = 'auto'
-      el.style.height = `${el.scrollHeight}px`
+      el.style.height = `${el.scrollHeight + 1}px`
     }
     fit()
     document.fonts?.ready.then(fit)
@@ -30,24 +30,23 @@ export default function AskForm({ asked, value, onChange, onSubmit, loading }) {
 
   return (
     <form className="ask" onSubmit={submit}>
-      <label htmlFor="question">Your question</label>
-      <div className="ask-row">
-        <textarea
-          id="question"
-          ref={field}
-          rows={1}
-          value={value}
-          onChange={(e) => onChange(e.target.value.replace(/\n/g, ' '))}
-          onKeyDown={handleKeyDown}
-          placeholder={asked ? 'Ask another question' : 'What has Gabriel built?'}
-          autoComplete="off"
-          enterKeyHint="send"
-          maxLength={MAX}
-        />
-        <button className="button" type="submit" aria-disabled={loading}>
-          {loading ? 'Asking' : 'Ask'}
-        </button>
-      </div>
+      <label className="visually-hidden" htmlFor="question">Your question</label>
+      <textarea
+        id="question"
+        ref={field}
+        rows={3}
+        value={value}
+        onChange={(e) => onChange(e.target.value.replace(/\n/g, ' '))}
+        onKeyDown={handleKeyDown}
+        placeholder={asked ? 'Ask another question' : 'What has Gabriel built?'}
+        autoComplete="off"
+        enterKeyHint="send"
+        maxLength={MAX}
+      />
+      <button className="send" type="submit" aria-disabled={loading}>
+        <span>{loading ? 'Waiting for an answer' : 'POST /query'}</span>
+        {!loading && <kbd>Enter</kbd>}
+      </button>
       {value.length > MAX - 60 && (
         <p className="ask-count">{MAX - value.length} characters left</p>
       )}

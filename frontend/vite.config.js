@@ -10,4 +10,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
   },
+  // The page shows the files in ../portfolio, which sit outside this root.
+  server: {
+    fs: { allow: ['.', '../portfolio'] },
+  },
 })
