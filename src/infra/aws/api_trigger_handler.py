@@ -10,6 +10,7 @@ on demand, without waiting for a new upload.
 import asyncio
 import json
 import os
+import tempfile
 
 import boto3
 
@@ -31,11 +32,15 @@ def handler(event, context):
     except (KeyError, json.JSONDecodeError):
         return {"statusCode": 400, "body": json.dumps({"error": "Expected JSON body with bucket and key"})}
 
-    tmp_dir = "/tmp/ingestion_workspace"
-    file_path = f"{tmp_dir}/{object_key.rsplit('/', 1)[-1]}"
+    # Own directory per invocation: a warm container can hold files from another one.
+    with tempfile.TemporaryDirectory(prefix="ingestion_") as tmp_dir:
+        return _ingest(bucket_name, object_key, tmp_dir)
+
+
+def _ingest(bucket_name: str, object_key: str, tmp_dir: str) -> dict:
+    file_path = os.path.join(tmp_dir, object_key.rsplit("/", 1)[-1])
 
     try:
-        os.makedirs(tmp_dir, exist_ok=True)
         logger.info(f"[API_TRIGGER] Downloading {object_key} from {bucket_name}")
         s3_client.download_file(bucket_name, object_key, file_path)
     except Exception as e:  # noqa: BLE001 - Lambda handler boundary: must return a response, never crash
@@ -43,8 +48,14 @@ def handler(event, context):
         return {"statusCode": 500, "body": json.dumps({"error": "S3 download failed"})}
 
     try:
-        workflow = IngestionWorkflow()
-        asyncio.run(workflow.run(input_dir=tmp_dir))
+        # source_id: replace only this file's chunks, not the whole index.
+        workflow = IngestionWorkflow(source_id=object_key)
+
+        # workflow.run() needs a running loop, see src/jobs/ingestion.py.
+        async def _run_workflow() -> None:
+            await workflow.run(input_dir=tmp_dir)
+
+        asyncio.run(_run_workflow())
     except Exception as e:  # noqa: BLE001 - Lambda handler boundary: must return a response, never crash
         logger.error(f"[API_TRIGGER] Ingestion workflow failed: {e}")
         return {"statusCode": 500, "body": json.dumps({"error": "Ingestion workflow failed"})}

@@ -1,4 +1,6 @@
 
+import hashlib
+from pathlib import Path
 from typing import Any
 
 from llama_index.core import QueryBundle
@@ -30,6 +32,9 @@ from src.utils.sanitize import strip_unsourced_links
 from src.utils.timing import stage_timer
 from src.utils.token_counter import TokenCounter
 
+# The prompts and model names live in this file, so its hash versions them.
+_PIPELINE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
 
 class StreamingStatusEvent(Event):
     status: str
@@ -37,16 +42,19 @@ class StreamingStatusEvent(Event):
 class QueryTransformedEvent(Event):
     query_bundle: QueryBundle
     loops: int
+    cache_version: str | None = None
 
 class ContextRetrievedEvent(Event):
     nodes: list[NodeWithScore]
     query_bundle: QueryBundle
     loops: int
+    cache_version: str | None = None
 
 class RelevanceJudgedEvent(Event):
     is_relevant: bool
     nodes: list[NodeWithScore]
     query_bundle: QueryBundle
+    cache_version: str | None = None
 
 class RetrievalWorkflow(Workflow):
     """
@@ -66,6 +74,24 @@ class RetrievalWorkflow(Workflow):
         self.reorder = LongContextReorder()
         self.cache = SemanticCache()
         self.token_counter = TokenCounter(model_name="openai/gpt-oss-120b")
+
+    def _cache_version(self) -> str | None:
+        """Changes when the index, models, prompts or answer settings change. None skips the cache."""
+        if not self.cache.enabled:
+            return None
+        index_version = self.chroma_service.index_version()
+        if index_version is None:
+            return None
+        parts = (
+            index_version,
+            _PIPELINE_VERSION,
+            settings.gemini_model if settings.gemini_api_key else None,
+            settings.portfolio_mode,
+            settings.context_chunks,
+            settings.enable_reranker,
+            settings.enable_neo4j,
+        )
+        return hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
 
     def _build_reranker(self):
         if not settings.enable_reranker:
@@ -102,8 +128,10 @@ class RetrievalWorkflow(Workflow):
         if not query_str:
             raise RetrievalException("query must be provided in StartEvent", status_code=400)
 
-        # 1. Cache Check
-        cached_answer = self.cache.get_cache(query_str)
+        # 1. Cache Check. The version is read once, before retrieval, so an answer
+        # built from the old index is never stored under a newer version.
+        cache_version = self._cache_version()
+        cached_answer = self.cache.get_cache(query_str, cache_version)
         if cached_answer:
             ctx.write_event_to_stream(StreamingStatusEvent(status="Cache Hit! Returning cached response."))
             return StopEvent(result={"answer": cached_answer, "source_nodes": [], "from_cache": True})
@@ -130,7 +158,7 @@ class RetrievalWorkflow(Workflow):
             custom_embeddings = [query_str]
             
         query_bundle = QueryBundle(query_str=query_str, custom_embedding_strs=custom_embeddings)
-        return QueryTransformedEvent(query_bundle=query_bundle, loops=0)
+        return QueryTransformedEvent(query_bundle=query_bundle, loops=0, cache_version=cache_version)
 
     @step
     async def retrieve_context(self, ctx: Context, ev: QueryTransformedEvent) -> ContextRetrievedEvent:
@@ -181,12 +209,16 @@ class RetrievalWorkflow(Workflow):
                 if g_text:
                     seen_texts.add(g_text)
 
-        return ContextRetrievedEvent(nodes=combined_nodes, query_bundle=ev.query_bundle, loops=ev.loops)
+        return ContextRetrievedEvent(
+            nodes=combined_nodes, query_bundle=ev.query_bundle, loops=ev.loops, cache_version=ev.cache_version
+        )
 
     @step
     async def judge_relevance(self, ctx: Context, ev: ContextRetrievedEvent) -> RelevanceJudgedEvent | QueryTransformedEvent:
         if ev.loops >= 1 or not ev.nodes:
-            return RelevanceJudgedEvent(is_relevant=True, nodes=ev.nodes, query_bundle=ev.query_bundle)
+            return RelevanceJudgedEvent(
+                is_relevant=True, nodes=ev.nodes, query_bundle=ev.query_bundle, cache_version=ev.cache_version
+            )
 
         ctx.write_event_to_stream(StreamingStatusEvent(status="Judging context relevance..."))
         context_text = "\n".join([n.get_content() for n in ev.nodes[:3]])
@@ -214,11 +246,15 @@ class RetrievalWorkflow(Workflow):
                     query_str=ev.query_bundle.query_str,
                     custom_embedding_strs=[ev.query_bundle.query_str, new_query_resp.text],
                 )
-                return QueryTransformedEvent(query_bundle=new_bundle, loops=ev.loops + 1)
+                return QueryTransformedEvent(
+                    query_bundle=new_bundle, loops=ev.loops + 1, cache_version=ev.cache_version
+                )
             except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
                 logger.error(f"[RETRIEVAL] Error refining query: {e}")
             
-        return RelevanceJudgedEvent(is_relevant=True, nodes=ev.nodes, query_bundle=ev.query_bundle)
+        return RelevanceJudgedEvent(
+            is_relevant=True, nodes=ev.nodes, query_bundle=ev.query_bundle, cache_version=ev.cache_version
+        )
 
     @step
     async def post_process(self, ctx: Context, ev: RelevanceJudgedEvent) -> StopEvent:
@@ -277,7 +313,7 @@ class RetrievalWorkflow(Workflow):
         try:
             response = await self._call_llm_with_retry(final_prompt, stage="answer_llm")
             answer = strip_unsourced_links(response.text, context_str)
-            self.cache.set_cache(ev.query_bundle.query_str, answer)
+            self.cache.set_cache(ev.query_bundle.query_str, answer, ev.cache_version)
             return StopEvent(result={"answer": answer, "source_nodes": final_nodes, "from_cache": False})
         except LLMRateLimitError:
             raise

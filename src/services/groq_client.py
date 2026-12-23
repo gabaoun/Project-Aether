@@ -1,8 +1,7 @@
 """
 Thin async wrapper around the official `groq` SDK, exposing just the
 `.acomplete(prompt) -> object with .text` surface that RetrievalWorkflow
-(src/pipeline/retrieval.py) and the ingestion metadata-enrichment step
-(src/pipeline/ingestion.py) actually use.
+(src/pipeline/retrieval.py) actually uses.
 
 Exists because `llama_index.llms.groq.Groq` - despite the name - inherits
 from `llama_index.llms.openai_like`, which unconditionally imports

@@ -27,20 +27,21 @@ class SemanticCache:
             
         self.threshold = settings.semantic_cache_threshold
 
-    def get_cache(self, query: str):
-        if not self.enabled:
+    def get_cache(self, query: str, version: str | None):
+        """`version` identifies the index and prompt behind the answer; without it the cache is skipped."""
+        if not self.enabled or version is None:
             return None
         try:
-            return self.redis_client.get(f"cache:{query}")
+            return self.redis_client.get(f"cache:{version}:{query}")
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"Cache retrieval error: {e}")
             return None
 
-    def set_cache(self, query: str, answer: str):
-        if not self.enabled:
+    def set_cache(self, query: str, answer: str, version: str | None):
+        if not self.enabled or version is None:
             return
         try:
-            self.redis_client.setex(f"cache:{query}", 3600, answer)
+            self.redis_client.setex(f"cache:{version}:{query}", 3600, answer)
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"Cache storage error: {e}")
 

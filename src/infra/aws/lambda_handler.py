@@ -1,5 +1,6 @@
 import asyncio
 import os
+import tempfile
 import urllib.parse
 
 import boto3
@@ -29,9 +30,12 @@ def handler(event, context):
 
     # 2. Baixa o arquivo para a pasta temporária do Lambda (/tmp)
     # A AWS garante 512MB até 10GB no /tmp para operações efêmeras.
-    tmp_dir = "/tmp/ingestion_workspace"
-    os.makedirs(tmp_dir, exist_ok=True)
-    
+    # Diretório próprio por invocação: um container quente pode ter sobras de outra.
+    with tempfile.TemporaryDirectory(prefix="ingestion_") as tmp_dir:
+        return _ingest(bucket_name, object_key, tmp_dir)
+
+
+def _ingest(bucket_name: str, object_key: str, tmp_dir: str) -> dict:
     file_path = os.path.join(tmp_dir, os.path.basename(object_key))
     
     try:
@@ -42,10 +46,10 @@ def handler(event, context):
         return {"statusCode": 500, "body": "S3 download failed."}
 
     # 3. Executa o pipeline de Ingestão Original do Project Aether
-    # O pipeline não foi alterado, ele apenas vai ler da pasta temporária agora.
+    # source_id faz com que só os chunks deste arquivo sejam substituídos no índice.
     try:
         logger.info("Starting Ingestion Workflow...")
-        workflow = IngestionWorkflow()
+        workflow = IngestionWorkflow(source_id=object_key)
         
         async def _run_workflow() -> None:
             # Passamos a pasta /tmp como input_dir
@@ -59,9 +63,6 @@ def handler(event, context):
     except Exception as e:  # noqa: BLE001 - Lambda handler boundary: must return a response, never crash
         logger.error(f"Ingestion workflow failed: {e}")
         return {"statusCode": 500, "body": "Workflow execution failed."}
-    
-    # Limpa o arquivo da memória efêmera
-    os.remove(file_path)
     
     return {
         "statusCode": 200,

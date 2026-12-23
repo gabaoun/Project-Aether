@@ -12,17 +12,14 @@ from llama_index.core.workflow import (
     Workflow,
     step,
 )
-from tenacity import retry, stop_after_attempt, wait_exponential
 
 from src.config.settings import settings
 from src.core.pii import PIIMasker
 from src.models.exceptions import IngestionException
 from src.services.chroma import ChromaService
-from src.services.groq_client import LightweightGroqLLM
 from src.services.neo4j import Neo4jService
 from src.services.redis import SemanticCache
 from src.utils.logger import logger
-from src.utils.token_counter import TokenCounter
 
 # Source docs can wrap internal/strategy notes (not meant for the public
 # recruiter-facing bot) in <!-- PRIVATE:START --> ... <!-- PRIVATE:END -->
@@ -33,6 +30,20 @@ _PRIVATE_BLOCK_RE = re.compile(
     r'<!--\s*PRIVATE:START\s*-->.*?<!--\s*PRIVATE:END\s*-->',
     re.IGNORECASE | re.DOTALL,
 )
+# Any PRIVATE marker still present after the spans are removed means a block
+# was not closed (or was mistyped), so its content would be published.
+_PRIVATE_MARKER_RE = re.compile(r'<!--[\s/]*(?:END[\s:_-]*)?PRIVATE\b', re.IGNORECASE)
+
+
+def _strip_private(doc: Document) -> str:
+    text = _PRIVATE_BLOCK_RE.sub("", doc.text)
+    if _PRIVATE_MARKER_RE.search(text):
+        name = doc.metadata.get("file_name", "unknown file")
+        raise IngestionException(
+            f"Unbalanced PRIVATE marker in {name}: use <!-- PRIVATE:START --> ... <!-- PRIVATE:END -->",
+            status_code=400,
+        )
+    return text
 
 
 class DocumentsLoadedEvent(Event):
@@ -41,24 +52,27 @@ class DocumentsLoadedEvent(Event):
 class NodesCreatedEvent(Event):
     nodes: list[BaseNode]
 
-class MetadataEnrichedEvent(Event):
-    nodes: list[BaseNode]
-
 class IngestionWorkflow(Workflow):
     """
     Workflow for ingesting, chunking, and indexing documents using Chroma Cloud.
+
+    By default input_dir is the whole corpus and replaces everything indexed.
+    With source_id, it holds that single document and replaces only its chunks.
+    With dry_run, no service is contacted and the masked nodes are the result.
     """
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, source_id: str | None = None, dry_run: bool = False, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.chroma_service = ChromaService()
-        self.neo4j_service = Neo4jService()
+        self.source_id = source_id
+        self.dry_run = dry_run
+        if not dry_run:
+            self.chroma_service = ChromaService()
+            self.neo4j_service = Neo4jService()
+            self.cache = SemanticCache()
         self.node_parser = SentenceSplitter(
             chunk_size=1024,
             chunk_overlap=20
         )
-        self.token_counter = TokenCounter()
         self.pii_masker = PIIMasker()
-        self.cache = SemanticCache()
 
     @step
     async def load_documents(self, ev: StartEvent) -> DocumentsLoadedEvent:
@@ -67,11 +81,11 @@ class IngestionWorkflow(Workflow):
         if not input_dir:
             raise IngestionException("input_dir must be provided in StartEvent", status_code=400)
             
-        reader = SimpleDirectoryReader(input_dir=input_dir)
+        reader = SimpleDirectoryReader(input_dir=input_dir, raise_on_error=True)
         documents = reader.load_data()
         
         # Strip PRIVATE-marked spans, then PII-mask what's left
-        stripped_texts = [_PRIVATE_BLOCK_RE.sub("", doc.text) for doc in documents]
+        stripped_texts = [_strip_private(doc) for doc in documents]
         masked_texts = await self.pii_masker.mask_documents_async(stripped_texts)
         
         masked_documents = []
@@ -92,35 +106,11 @@ class IngestionWorkflow(Workflow):
         logger.info(f"[INGESTION] Created {len(nodes)} semantic nodes.")
         return NodesCreatedEvent(nodes=nodes)
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
-    async def _call_llm_with_retry(self, llm, prompt: str):
-        response = await llm.acomplete(prompt)
-        self.token_counter.log_cost("MetadataEnrichment", prompt, response.text)
-        return response
-
     @step
-    async def enrich_metadata(self, ev: NodesCreatedEvent) -> MetadataEnrichedEvent:
-        # LightweightGroqLLM, not llama_index.llms.groq.Groq: only .acomplete()
-        # is used here, and the llama_index wrapper drags in transformers/torch
-        # for no benefit in this narrow usage - see src/services/groq_client.py.
-        llm = LightweightGroqLLM(model="openai/gpt-oss-20b", api_key=settings.groq_api_key)
-        
-        enriched_nodes = []
-        for node in ev.nodes:
-            prompt = (
-                f"For the following text, generate a brief summary and 3 hypothetical questions it answers.\n"
-                f"Format: Summary: [summary]\nQuestions: 1. [q1] 2. [q2] 3. [q3]\n\n"
-                f"Text:\n{node.get_content()}"
-            )
-            response = await self._call_llm_with_retry(llm, prompt)
-            node.metadata["enrichment"] = response.text
-            enriched_nodes.append(node)
-            
-        logger.info("[INGESTION] Metadata enrichment complete.")
-        return MetadataEnrichedEvent(nodes=enriched_nodes)
+    async def persist_to_chroma(self, ev: NodesCreatedEvent) -> StopEvent:
+        if self.dry_run:
+            return StopEvent(result=ev.nodes)
 
-    @step
-    async def persist_to_chroma(self, ev: MetadataEnrichedEvent) -> StopEvent:
         try:
             docs_to_upsert = []
             for node in ev.nodes:
@@ -130,8 +120,7 @@ class IngestionWorkflow(Workflow):
                     "metadata": node.metadata
                 })
             
-            await self.chroma_service.clear_collection()
-            await self.chroma_service.upsert_documents(docs_to_upsert)
+            await self.chroma_service.replace_documents(docs_to_upsert, source_id=self.source_id)
             logger.info(f"[INGESTION] Indexed {len(ev.nodes)} nodes in Chroma Cloud.")
 
             if self.neo4j_service.is_enabled():

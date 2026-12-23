@@ -1,3 +1,5 @@
+import hashlib
+import time
 import uuid
 from typing import Any
 
@@ -11,8 +13,27 @@ from chromadb.utils.embedding_functions.chroma_cloud_qwen_embedding_function imp
 from src.config.settings import settings
 from src.utils.logger import logger
 
+# Records per read or write request, kept small for hosted request limits.
+_BATCH_SIZE = 300
+_VERSION_TTL_SECONDS = 60.0
+
+
+def _source_of(chunk_id: str, metadata: dict[str, Any]) -> str:
+    """
+    The source document a chunk came from. Chunks indexed before source_doc_id
+    was fixed carry their own node id there (the chunk id is
+    "<source_doc_id>_chunk_<n>"), so for those the file name is used instead.
+    """
+    source = metadata.get("source_doc_id")
+    if source and not chunk_id.startswith(f"{source}_chunk_"):
+        return str(source)
+    return str(metadata.get("file_name") or metadata.get("file_path") or source or chunk_id)
+
 
 class ChromaService:
+    _version: str | None = None
+    _version_read_at: float | None = None
+
     def __init__(self):
         # Chroma Cloud requires CloudClient specifically - it handles the
         # real auth scheme (x-chroma-token) and HTTPS routing internally.
@@ -106,21 +127,61 @@ class ChromaService:
             
         return chunks
 
-    async def clear_collection(self) -> None:
+    def _list_chunks(self, collection: Collection, with_metadata: bool = False) -> dict[str, dict[str, Any]]:
+        """Every chunk id in the collection, read page by page, with its metadata if asked."""
+        chunks: dict[str, dict[str, Any]] = {}
+        offset = 0
+        while True:
+            page = collection.get(
+                include=["metadatas"] if with_metadata else [], limit=_BATCH_SIZE, offset=offset
+            )
+            ids = page["ids"]
+            if not ids:
+                return chunks
+            metadatas = page.get("metadatas") or [{}] * len(ids)
+            chunks.update((i, dict(m or {})) for i, m in zip(ids, metadatas))
+            offset += len(ids)
+
+    def index_version(self) -> str | None:
         """
-        Deletes every chunk currently in the collection. Portfolio ingestion
-        (scripts/ingest_portfolio.py) is a full-snapshot rebuild, not an
-        incremental sync - node IDs are random per run (llama_index
-        SentenceSplitter node_id), so without this, upsert_documents()
-        never overwrites old chunks, it only piles new ones on top,
-        letting stale/deleted-source-file chunks accumulate forever.
+        Fingerprint of the indexed chunk ids. Node ids are random per ingestion
+        run, so this changes on every reingestion, whichever machine ran it.
+        Read at most once per _VERSION_TTL_SECONDS. If Chroma fails, returns the
+        last known value (None if there is none).
         """
-        collection = self.get_or_create_collection()
-        existing = collection.get(include=[])
-        existing_ids = existing.get("ids", [])
-        if existing_ids:
-            collection.delete(ids=existing_ids)
-            logger.info(f"Cleared {len(existing_ids)} existing chunks from Chroma collection '{self.collection_name}'.")
+        now = time.monotonic()
+        if self._version_read_at is None or now - self._version_read_at >= _VERSION_TTL_SECONDS:
+            self._version_read_at = now
+            try:
+                ids = sorted(self._list_chunks(self.get_collection()))
+                self._version = hashlib.sha256("\n".join(ids).encode()).hexdigest()[:16]
+            except Exception as e:  # noqa: BLE001 - the cache is optional, a failure here must not fail the query
+                logger.warning(f"Could not read the index version: {e}")
+        return self._version
+
+    def _build_chunks(
+        self, documents: list[dict[str, Any]]
+    ) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+        ids = []
+        metadatas = []
+        documents_content = []
+
+        for doc in documents:
+            doc_id = doc.get('id', str(uuid.uuid4()))
+            base_metadata = doc.get('metadata', {})
+
+            for i, chunk in enumerate(self.chunk_text(doc['text'])):
+                ids.append(f"{doc_id}_chunk_{i}")
+                documents_content.append(chunk)
+
+                chunk_metadata = base_metadata.copy()
+                chunk_metadata['source_doc_id'] = (
+                    base_metadata.get('source_doc_id') or base_metadata.get('file_name') or doc_id
+                )
+                chunk_metadata['chunk_index'] = i
+                metadatas.append(chunk_metadata)
+
+        return ids, metadatas, documents_content
 
     async def upsert_documents(self, documents: list[dict[str, Any]]):
         """
@@ -128,34 +189,59 @@ class ChromaService:
         Each document should have 'id', 'text', and 'metadata'.
         """
         collection = self.get_or_create_collection()
-        
-        ids = []
-        metadatas = []
-        documents_content = []
-        
-        for doc in documents:
-            text = doc['text']
-            doc_id = doc.get('id', str(uuid.uuid4()))
-            base_metadata = doc.get('metadata', {})
-            
-            chunks = self.chunk_text(text)
-            for i, chunk in enumerate(chunks):
-                chunk_id = f"{doc_id}_chunk_{i}"
-                ids.append(chunk_id)
-                documents_content.append(chunk)
-                
-                chunk_metadata = base_metadata.copy()
-                chunk_metadata['source_doc_id'] = doc_id
-                chunk_metadata['chunk_index'] = i
-                metadatas.append(chunk_metadata)
-        
-        if ids:
+        ids, metadatas, documents_content = self._build_chunks(documents)
+
+        for i in range(0, len(ids), _BATCH_SIZE):
+            batch = slice(i, i + _BATCH_SIZE)
             collection.upsert(
-                ids=ids,
-                metadatas=metadatas,
-                documents=documents_content
+                ids=ids[batch],
+                metadatas=metadatas[batch],  # type: ignore[arg-type]
+                documents=documents_content[batch],
             )
-            logger.info(f"Upserted {len(ids)} chunks to Chroma collection '{self.collection_name}'.")
+        logger.info(f"Upserted {len(ids)} chunks to Chroma collection '{self.collection_name}'.")
+
+    async def replace_documents(self, documents: list[dict[str, Any]], source_id: str | None = None) -> None:
+        """
+        Replaces the whole index with `documents` or, with source_id, only the
+        chunks of that source document.
+
+        Node ids are random per run, so an upsert never overwrites old chunks.
+        The new chunks go in first and the old ids are deleted only after that,
+        so a failed upsert leaves the previous index as it was.
+        """
+        if not documents:
+            raise ValueError("No chunks to index; keeping the current index.")
+        if source_id:
+            documents = [
+                {**doc, "metadata": {**doc.get("metadata", {}), "source_doc_id": source_id}}
+                for doc in documents
+            ]
+
+        collection = self.get_or_create_collection()
+        existing = self._list_chunks(collection, with_metadata=source_id is not None)
+        new_ids = self._build_chunks(documents)[0]
+        old_ids = [
+            chunk_id for chunk_id, metadata in existing.items()
+            if source_id is None or _source_of(chunk_id, metadata) == source_id
+        ]
+        old_ids = sorted(set(old_ids) - set(new_ids))
+
+        try:
+            await self.upsert_documents(documents)
+        except Exception:
+            # Earlier batches may have landed: remove them, best effort.
+            try:
+                self._delete(collection, sorted(set(new_ids) - set(existing)))
+            except Exception as e:  # noqa: BLE001 - the upsert error is the one to report
+                logger.error(f"Could not remove partially upserted chunks: {e}")
+            raise
+
+        self._delete(collection, old_ids)
+        logger.info(f"Deleted {len(old_ids)} old chunks from Chroma collection '{self.collection_name}'.")
+
+    def _delete(self, collection: Collection, ids: list[str]) -> None:
+        for i in range(0, len(ids), _BATCH_SIZE):
+            collection.delete(ids=ids[i:i + _BATCH_SIZE])
 
     async def hybrid_search(
         self, query: str, n_results: int = 5, max_per_doc: int = 2
@@ -180,7 +266,7 @@ class ChromaService:
         processed_results: list[dict[str, Any]] = []
         for i, chunk_id in enumerate(results['ids'][0]):
             metadata = results['metadatas'][0][i] or {}
-            source = metadata.get('source_doc_id', chunk_id)
+            source = _source_of(chunk_id, dict(metadata))
             if per_doc.get(source, 0) >= max_per_doc:
                 continue
             per_doc[source] = per_doc.get(source, 0) + 1

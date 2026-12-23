@@ -33,5 +33,7 @@ services:
         sync: false
       - key: REDIS_SSL
         value: "true"
+      - key: PORTFOLIO_MODE
+        value: "true"
       - key: LOG_LEVEL
         value: INFO
