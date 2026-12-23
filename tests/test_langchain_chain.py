@@ -1,9 +1,13 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from groq import RateLimitError
+from langchain_core.runnables import RunnableLambda
 
 from src.models.exceptions import RetrievalException
-from src.pipeline.langchain_chain import LangChainRAGChain
+from src.pipeline.langchain_chain import _QA_PROMPT, LangChainRAGChain
+from src.services.llm import LLMRateLimitError
 
 
 @pytest.fixture
@@ -46,12 +50,37 @@ async def test_aquery_wraps_retrieval_failure(mocker, mock_index):
 
 
 @pytest.mark.asyncio
-async def test_retrieve_joins_context_and_falls_back_when_empty(mock_index):
+async def test_aquery_searches_once_and_sends_the_context(mocker, mock_index):
     chain = LangChainRAGChain(index=mock_index)
+    invoke = mocker.patch.object(chain, "_invoke_with_retry", AsyncMock(return_value="ok"))
 
-    context = await chain._retrieve("What is Aether?")
-    assert context == "Aether is a RAG engine."
+    await chain.aquery("What is Aether?")
+    mock_index.search.assert_awaited_once()
+    invoke.assert_awaited_once_with("Aether is a RAG engine.", "What is Aether?")
 
     mock_index.search = AsyncMock(return_value=[])
-    empty_context = await chain._retrieve("Unanswerable question")
-    assert empty_context == "No relevant context found."
+    await chain.aquery("Unanswerable question")
+    assert invoke.await_args.args[0] == "No relevant context found."
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_is_not_retried_and_stays_detectable(mocker, mock_index):
+    chain = LangChainRAGChain(index=mock_index)
+    response = httpx.Response(429, request=httpx.Request("POST", "https://example.test"))
+    chain._chain = MagicMock()
+    chain._chain.ainvoke = AsyncMock(side_effect=RateLimitError("quota", response=response, body=None))
+
+    with pytest.raises(LLMRateLimitError):
+        await chain.aquery("What is Aether?")
+
+    chain._chain.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_prompt_reaches_the_model_with_context_and_question(mock_index):
+    chain = LangChainRAGChain(index=mock_index)
+    prompts = []
+    chain._chain = _QA_PROMPT | RunnableLambda(lambda p: prompts.append(p.to_string()) or "answer")
+
+    assert (await chain.aquery("What is Aether?"))["answer"] == "answer"
+    assert "Aether is a RAG engine." in prompts[0] and "What is Aether?" in prompts[0]

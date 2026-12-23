@@ -1,13 +1,16 @@
+import math
 import os
 import time
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from llama_index.core.workflow import WorkflowTimeoutError
+from pydantic import BaseModel, Field, StringConstraints
 
 from src.config.settings import settings
 from src.pipeline.retrieval import RetrievalWorkflow
@@ -23,7 +26,7 @@ langchain_chain = None
 
 # Single-instance, in-memory fixed-window rate limiter (Render free-tier runs
 # one uvicorn process, so no need for a shared limiter store). Keyed
-# by client IP (X-Forwarded-For first hop, falling back to the raw peer
+# by client IP (last X-Forwarded-For hop, falling back to the raw peer
 # address) + bucket name, one bucket per endpoint group.
 _RATE_LIMIT_BUCKETS: dict[str, tuple[float, int]] = {}
 _RATE_LIMIT_MAX_TRACKED = 5000
@@ -54,7 +57,11 @@ def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_second
     count += 1
     _RATE_LIMIT_BUCKETS[key] = (window_start, count)
     if count > limit:
-        raise HTTPException(status_code=429, detail="Too many requests - slow down and try again shortly.")
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests - slow down and try again shortly.",
+            headers={"Retry-After": str(max(1, math.ceil(window_start + window_seconds - now)))},
+        )
 
 
 @asynccontextmanager
@@ -86,7 +93,14 @@ async def lifespan(app: FastAPI):
     
     yield
 
-app = FastAPI(title="Project Aether RAG API", lifespan=lifespan)
+app = FastAPI(
+    title="Project Aether RAG API",
+    description=(
+        "Answers questions from the Markdown documents in `portfolio/` and names the documents it used. "
+        "[Demo page](/ui/) · [Source code](https://github.com/gabaoun/Project-Aether)"
+    ),
+    lifespan=lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -101,23 +115,64 @@ app.mount("/ui", StaticFiles(directory=_STATIC_DIR, html=True), name="ui")
 class QueryRequest(BaseModel):
     # Bounds the token cost (and $ cost) a single request can push through
     # the LLM - a recruiter question is never anywhere near 1000 chars.
-    query: str = Field(..., min_length=1, max_length=1000)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)] = Field(
+        ..., description="The question, in plain text.", examples=["What did Gabriel build at ZWIM?"]
+    )
 
 class QueryResponse(BaseModel):
-    answer: str
-    from_cache: bool
-    source_nodes: list[str] = []
+    answer: str = Field(..., description="The answer, in simple Markdown (bold, inline code, lists).")
+    from_cache: bool = Field(..., description="True when the same question was answered in the last hour.")
+    source_nodes: list[str] = Field([], description="File names of the documents sent to the model.")
 
-@app.get("/")
+_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    429: {"description": "More than 20 questions a minute from one client, or the model quota is used up."},
+    500: {"description": "The question could not be answered."},
+    503: {"description": "Search or the requested engine is not available on this server."},
+}
+
+
+def _source_names(metadatas: Iterable[dict[str, Any]]) -> list[str]:
+    """File names behind an answer, without repeats and in the order the model read them."""
+    names: list[str] = []
+    for meta in metadatas:
+        fname = meta.get("file_name") or meta.get("file_path") or meta.get("filename") or meta.get("source")
+        name = os.path.basename(str(fname)) if fname else ""
+        if name and name.lower() != "unknown" and name not in names:
+            names.append(name)
+    return names
+
+
+def _query_error(error: Exception, body: QueryRequest, endpoint: str) -> HTTPException:
+    # Log the length, not the text: queries can contain personal data.
+    logger.error(f"{endpoint} failed (query length {len(body.query)}): {type(error).__name__}: {error}")
+    if is_rate_limit(error):
+        return HTTPException(
+            status_code=429,
+            detail="The free model quota is used up for now. Please try again in a minute.",
+            headers={"Retry-After": "60"},
+        )
+    if isinstance(error, WorkflowTimeoutError):
+        return HTTPException(status_code=504, detail="The models took too long to answer. Please try again.")
+    detail = str(error) if settings.debug else "An error occurred during query processing."
+    return HTTPException(status_code=500, detail=detail)
+
+
+@app.get("/", summary="Links to the demo and the API docs")
 async def root() -> dict[str, str]:
     return {"message": "Project Aether API is running", "docs": "/docs", "ui": "/ui"}
 
-@app.get("/health")
-async def health():
+@app.get("/health", summary="Liveness and search readiness")
+async def health() -> dict[str, str | bool]:
     return {"status": "ok", "retrieval_ready": retrieval_wf is not None}
 
-@app.post("/query", response_model=QueryResponse)
+@app.post(
+    "/query",
+    response_model=QueryResponse,
+    summary="Ask a question",
+    responses={**_ERROR_RESPONSES, 504: {"description": "The models took too long to answer."}},
+)
 async def query_docs(request: Request, body: QueryRequest):
+    """Answers from the documents in `portfolio/`, through the LlamaIndex workflow."""
     if not retrieval_wf:
         raise HTTPException(status_code=503, detail="Search index is not initialized.")
     _enforce_rate_limit(request, "query", limit=20, window_seconds=60)
@@ -128,60 +183,39 @@ async def query_docs(request: Request, body: QueryRequest):
         with stage_timer("query_total", endpoint="/query") as fields:
             result = cast(dict[str, Any], await retrieval_wf.run(query=body.query))
             fields["from_cache"] = bool(result.get("from_cache", False))
-        source_nodes = result.get("source_nodes", [])
-        sources = []
-        for n in source_nodes:
-            meta = getattr(n, "metadata", {}) or {}
-            fname = meta.get("file_name") or meta.get("file_path") or meta.get("filename") or meta.get("source")
-            if fname:
-                name = os.path.basename(str(fname))
-                if name and name.lower() != "unknown" and name not in sources:
-                    sources.append(name)
-
         return QueryResponse(
             answer=result["answer"],
             from_cache=result.get("from_cache", False),
-            source_nodes=sources
+            source_nodes=_source_names(getattr(n, "metadata", None) or {} for n in result.get("source_nodes", [])),
         )
     except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
-        # Log the length, not the text: queries can contain personal data.
-        logger.error(f"Query failed (query length {len(body.query)}): {e}")
-        if is_rate_limit(e):
-            raise HTTPException(
-                status_code=429,
-                detail="The free model quota is used up for now. Please try again in a minute.",
-                headers={"Retry-After": "60"},
-            )
-        detail = str(e) if settings.debug else "An error occurred during query processing."
-        raise HTTPException(status_code=500, detail=detail)
+        raise _query_error(e, body, "/query")
 
-@app.post("/query/langchain", response_model=QueryResponse)
+@app.post(
+    "/query/langchain",
+    response_model=QueryResponse,
+    summary="Ask a question through LangChain (off by default)",
+    responses=_ERROR_RESPONSES,
+)
 async def query_docs_langchain(request: Request, body: QueryRequest):
     """
-    Same query surface as /query, but orchestrated through a LangChain LCEL
-    chain instead of the LlamaIndex Workflow - both read the same portfolio
-    Cloud index, so results are directly comparable between engines.
+    Same request and response as `/query`, but through a LangChain LCEL chain
+    instead of the LlamaIndex workflow. Both search the same documents; this
+    chain has no query rewriting, relevance check or cache. It answers 503
+    unless the server sets `ENABLE_LANGCHAIN_ENGINE=true`, as the public demo
+    does not.
     """
     if not langchain_chain:
-        raise HTTPException(status_code=503, detail="Search index is not initialized.")
+        raise HTTPException(status_code=503, detail="The LangChain engine is not enabled on this server.")
     _enforce_rate_limit(request, "query", limit=20, window_seconds=60)
 
     try:
-        result = await langchain_chain.aquery(body.query)
-        source_nodes = []
-        for meta in result.get("source_nodes", []):
-            fname = meta.get("file_name") or meta.get("file_path") or meta.get("filename") or meta.get("source")
-            if fname:
-                name = os.path.basename(str(fname))
-                if name and name.lower() != "unknown" and name not in source_nodes:
-                    source_nodes.append(name)
-
+        with stage_timer("query_total", endpoint="/query/langchain"):
+            result = await langchain_chain.aquery(body.query)
         return QueryResponse(
             answer=result["answer"],
-            from_cache=result.get("from_cache", False),
-            source_nodes=source_nodes
+            from_cache=result["from_cache"],
+            source_nodes=_source_names(result["source_nodes"]),
         )
     except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
-        logger.error(f"LangChain query failed: {body.query} - Error: {e}")
-        detail = str(e) if settings.debug else "An error occurred during query processing."
-        raise HTTPException(status_code=500, detail=detail)
+        raise _query_error(e, body, "/query/langchain")

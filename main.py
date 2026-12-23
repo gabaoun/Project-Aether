@@ -14,7 +14,7 @@ try:
     set_global_handler("arize_phoenix", endpoint=settings.phoenix_collector_endpoint)
     logger.info(f"Observability enabled at {settings.phoenix_collector_endpoint}")
 except ImportError:
-    logger.warning("Arize Phoenix not installed. Skipping observability.")
+    logger.info("Arize Phoenix callback not installed. Skipping observability.")
 
 async def run_cli():
     """Runs the project in interactive CLI mode."""
@@ -39,9 +39,9 @@ async def run_cli():
                 print("[CACHED]")
             print(result["answer"])
             print("\n--- Sources ---")
-            for node in result.get("source_nodes", []):
-                print(f"- {node.metadata.get('file_name', 'Unknown')}")
-        except KeyboardInterrupt:
+            for name in dict.fromkeys(n.metadata.get('file_name', 'Unknown') for n in result.get("source_nodes", [])):
+                print(f"- {name}")
+        except (KeyboardInterrupt, EOFError):
             break
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"Error: {e}")

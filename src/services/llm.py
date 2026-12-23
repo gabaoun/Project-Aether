@@ -1,6 +1,7 @@
 """
 LLM clients for the query path: Gemini as primary when GEMINI_API_KEY is set,
-Groq as the fallback (or the only provider without that key). Each exposes
+with Groq as the fallback. One key is enough: with only one, that provider answers
+alone. Each exposes
 `.acomplete(prompt) -> object with .text`.
 
 Neither client waits silently on a rate limit: a 429 surfaces as
@@ -67,11 +68,13 @@ class FallbackLLM:
             return await self.fallback.acomplete(prompt)
 
 
-def build_llm(groq_model: str) -> GroqLLM | FallbackLLM:
-    groq = GroqLLM(model=groq_model, api_key=settings.groq_api_key)
+def build_llm(groq_model: str) -> GroqLLM | GeminiLLM | FallbackLLM:
     if not settings.gemini_api_key:
-        return groq
-    return FallbackLLM(GeminiLLM(settings.gemini_model, settings.gemini_api_key), groq)
+        return GroqLLM(model=groq_model, api_key=settings.groq_api_key)
+    gemini = GeminiLLM(settings.gemini_model, settings.gemini_api_key)
+    if not settings.groq_api_key:
+        return gemini
+    return FallbackLLM(gemini, GroqLLM(model=groq_model, api_key=settings.groq_api_key))
 
 
 def is_rate_limit(error: BaseException | None) -> bool:

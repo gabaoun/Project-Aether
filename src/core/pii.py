@@ -1,4 +1,3 @@
-import asyncio
 import re
 
 
@@ -7,7 +6,7 @@ class PIIMasker:
     Masks PII (emails, phone numbers, CPF, CEP, street addresses) from documents.
     """
     def __init__(self):
-        self.email_regex = re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b')
+        self.email_regex = re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b')
         # Alternatives, in order: international "+<country> <area> <local>" numbers
         # (e.g. Brazilian mobiles: +55 84 99958-2391, which don't fit a 3-3-4
         # grouping), Brazilian numbers without +55, and the original North-American 3-3-4 style without a
@@ -47,9 +46,3 @@ class PIIMasker:
         text = self.cep_regex.sub("[CEP]", text)
         text = self.address_regex.sub("[ADDRESS]", text)
         return text
-
-    async def mask_documents_async(self, texts: list[str]) -> list[str]:
-        # Simulating async processing for heavy masking tasks
-        loop = asyncio.get_event_loop()
-        masked_texts = await asyncio.gather(*[loop.run_in_executor(None, self.mask_text, text) for text in texts])
-        return masked_texts
