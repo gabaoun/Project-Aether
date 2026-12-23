@@ -126,8 +126,8 @@ async def test_neo4j_connection_failure_degrades_gracefully(mocker):
 
 @pytest.mark.asyncio
 async def test_retrieval_workflow_hybrid_search_with_neo4j(mocker):
-    mock_chroma = MagicMock()
-    mock_chroma.hybrid_search = AsyncMock(
+    mock_index = MagicMock()
+    mock_index.search = AsyncMock(
         return_value=[
             {
                 "id": "vector_doc_1",
@@ -145,7 +145,7 @@ async def test_retrieval_workflow_hybrid_search_with_neo4j(mocker):
     )
     mock_neo4j.retrieve = AsyncMock(return_value=[graph_node])
 
-    wf = RetrievalWorkflow(chroma_service=mock_chroma, neo4j_service=mock_neo4j)
+    wf = RetrievalWorkflow(index=mock_index, neo4j_service=mock_neo4j)
     mock_ctx = MagicMock()
 
     from llama_index.core import QueryBundle

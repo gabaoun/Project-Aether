@@ -3,10 +3,10 @@ LangChain-based RAG chain, offered as an alternative orchestration engine
 alongside the LlamaIndex Workflow in src/pipeline/retrieval.py.
 
 Deliberately simple: a RetrievalQA-style LCEL chain that reuses the same
-ChromaService hybrid search used by the LlamaIndex pipeline, rather than
+LocalIndex search used by the LlamaIndex pipeline, rather than
 duplicating vector-store logic. This demonstrates hands-on LangChain usage
 (LCEL composition, ChatGroq, prompt templates) without re-implementing
-retrieval, caching, or reranking - those stay owned by ChromaService/Redis.
+retrieval, caching, or reranking - those stay owned by LocalIndex/Redis.
 """
 
 from typing import Any, cast
@@ -20,7 +20,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from src.config.settings import settings
 from src.models.exceptions import RetrievalException
-from src.services.chroma import ChromaService
+from src.services.local_index import LocalIndex
 from src.utils.logger import logger
 from src.utils.sanitize import strip_unsourced_links
 
@@ -40,13 +40,13 @@ _QA_PROMPT = ChatPromptTemplate.from_template(
 
 class LangChainRAGChain:
     """
-    Minimal LangChain (LCEL) RetrievalQA chain over the existing Chroma Cloud
+    Minimal LangChain (LCEL) RetrievalQA chain over the existing portfolio
     index. Parallel implementation to RetrievalWorkflow - same data source,
     different orchestration library - so the two can be compared directly.
     """
 
-    def __init__(self, chroma_service: ChromaService, n_results: int = 5) -> None:
-        self.chroma_service = chroma_service
+    def __init__(self, index: LocalIndex, n_results: int = 5) -> None:
+        self.index = index
         self.n_results = n_results
         api_key = SecretStr(settings.groq_api_key) if settings.groq_api_key else None
         self.llm = ChatGroq(model="openai/gpt-oss-120b", api_key=api_key)
@@ -62,7 +62,7 @@ class LangChainRAGChain:
         )
 
     async def _retrieve(self, question: str) -> str:
-        results = await self.chroma_service.hybrid_search(question, n_results=self.n_results)
+        results = await self.index.search(question, n_results=self.n_results)
         return "\n".join(r["content"] for r in results) or "No relevant context found."
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
@@ -79,7 +79,7 @@ class LangChainRAGChain:
             raise RetrievalException("query must be provided", status_code=400)
 
         try:
-            results = await self.chroma_service.hybrid_search(query, n_results=self.n_results)
+            results = await self.index.search(query, n_results=self.n_results)
         except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
             logger.error(f"[LANGCHAIN] Retrieval failed: {e}")
             raise RetrievalException(f"Failed to retrieve context: {e}")

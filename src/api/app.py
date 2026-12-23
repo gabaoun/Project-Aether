@@ -16,13 +16,13 @@ from src.db.session import get_db
 from src.infra.queue import get_queue
 from src.models.db import IngestionJob
 from src.pipeline.retrieval import RetrievalWorkflow
-from src.services.chroma import ChromaService
 from src.services.llm import is_rate_limit
+from src.services.local_index import LocalIndex
 from src.utils.logger import logger
 from src.utils.timing import stage_timer
 
-# Global variables for chroma service and workflow
-chroma_service = None
+# Global variables for the search index and workflow
+index = None
 retrieval_wf = None
 langchain_chain = None
 
@@ -64,15 +64,15 @@ def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_second
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global chroma_service, retrieval_wf, langchain_chain
+    global index, retrieval_wf, langchain_chain
 
     if not settings.admin_token:
         logger.warning("ADMIN_TOKEN not set - POST /ingest is unauthenticated. Set ADMIN_TOKEN on public deploys.")
 
     try:
         # Initialize search infrastructure on startup
-        chroma_service = ChromaService()
-        retrieval_wf = RetrievalWorkflow(chroma_service=chroma_service)
+        index = LocalIndex()
+        retrieval_wf = RetrievalWorkflow(index=index)
 
         # langchain-core alone adds ~230-290MB RSS on import (measured
         # 2026-08-14) - same OOM risk on Render's 512MB free tier as the
@@ -82,12 +82,12 @@ async def lifespan(app: FastAPI):
         if settings.enable_langchain_engine:
             from src.pipeline.langchain_chain import LangChainRAGChain
 
-            langchain_chain = LangChainRAGChain(chroma_service=chroma_service)
+            langchain_chain = LangChainRAGChain(index=index)
             logger.info("LangChain engine enabled.")
         else:
             logger.info("LangChain engine disabled via settings.enable_langchain_engine (default) - skipping import to save memory on constrained hosts.")
 
-        logger.info("API Startup: Chroma Cloud retrieval ready.")
+        logger.info("API Startup: portfolio retrieval ready.")
     except Exception as e:  # noqa: BLE001 - boundary catch, must degrade gracefully rather than crash the pipeline
         logger.error(f"Startup failed: {e}")
         logger.warning("API starting in degraded mode due to infrastructure error.")
@@ -218,7 +218,7 @@ async def query_docs(request: Request, body: QueryRequest):
 async def query_docs_langchain(request: Request, body: QueryRequest):
     """
     Same query surface as /query, but orchestrated through a LangChain LCEL
-    chain instead of the LlamaIndex Workflow - both read the same Chroma
+    chain instead of the LlamaIndex Workflow - both read the same portfolio
     Cloud index, so results are directly comparable between engines.
     """
     if not langchain_chain:

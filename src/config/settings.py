@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,11 +16,17 @@ class Settings(BaseSettings):
     # per model, so context size decides how many questions fit in a minute.
     context_chunks: int = 5
     # Only used by scripts/migrate_to_chroma.py (the one-time Qdrant -> Chroma
-    # Cloud migration) - the live app runs on Chroma exclusively, see below.
+    # Cloud migration). The live app does not use Qdrant or Chroma.
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
     qdrant_collection: str = "project_aether_docs"
 
+    # Search: Markdown documents embedded in memory (src/services/local_index.py).
+    portfolio_dir: str = str(Path(__file__).resolve().parents[2] / "portfolio")
+    embedding_model: str = "gemini-embedding-001"
+
+    # Chroma Cloud settings, only read by the legacy ingestion scripts. The
+    # service stopped accepting writes in December 2026.
     chroma_api_key: str | None = None
     chroma_tenant: str = "d229b721-6e42-4d8a-800d-54f2d56651a6"
     chroma_database: str = "RAGabaoun"

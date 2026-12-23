@@ -1,7 +1,7 @@
 """Reingestion must never lose, duplicate, leak or keep serving the wrong chunks."""
 import importlib
 import sys
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from llama_index.core import Document
@@ -212,73 +212,35 @@ def test_lambdas_ingest_only_the_uploaded_file(mocker, monkeypatch, services, mo
 
 # --- 4. versioned cache -------------------------------------------------------
 
-def make_retrieval(collection):
-    wf = RetrievalWorkflow(chroma_service=make_service(collection), neo4j_service=MagicMock(), reranker=None)
+def make_retrieval():
+    index = MagicMock()
+    index.index_version.return_value = "i1"
+    wf = RetrievalWorkflow(index=index, neo4j_service=MagicMock(), reranker=None)
     wf.cache = make_cache()
     return wf
 
 
-def test_reingestion_from_another_machine_changes_the_cache_version(mocker):
-    clock = mocker.patch("src.services.chroma.time").monotonic
-    clock.return_value = 1000.0
-    collection = FakeCollection(legacy("old", "cv.md"))
-    get = mocker.spy(collection, "get")
-    wf = make_retrieval(collection)
-
-    before = wf._cache_version()
-    wf.cache.set_cache("q", "old answer", before)
-    reads = get.call_count
-    assert wf._cache_version() == before
-    assert get.call_count == reads  # within the TTL Chroma is not read again
-
-    collection.rows = legacy("new", "cv.md")
-    clock.return_value += chroma._VERSION_TTL_SECONDS
-    after = wf._cache_version()
-
-    assert wf.cache.get_cache("q", before) == "old answer"
-    assert wf.cache.get_cache("q", after) is None
-
-
 def test_prompt_mode_changes_the_cache_version(mocker):
-    wf = make_retrieval(FakeCollection(legacy("old", "cv.md")))
+    wf = make_retrieval()
     mocker.patch("src.pipeline.retrieval.settings.portfolio_mode", False)
     before = wf._cache_version()
     mocker.patch("src.pipeline.retrieval.settings.portfolio_mode", True)
     assert wf._cache_version() != before
 
 
-def test_chroma_failure_keeps_the_last_version_or_skips_the_cache(mocker):
-    clock = mocker.patch("src.services.chroma.time").monotonic
-    clock.return_value = 1000.0
-    collection = FakeCollection(legacy("old", "cv.md"))
-    wf = make_retrieval(collection)
-    version = wf._cache_version()
-
-    collection.get = MagicMock(side_effect=RuntimeError("down"))
-    clock.return_value += chroma._VERSION_TTL_SECONDS
-    assert wf._cache_version() == version
-
-    cold = make_retrieval(collection)
-    assert cold._cache_version() is None
-    cold.cache.set_cache("q", "answer", None)
-    assert cold.cache.get_cache("q", None) is None
-    assert cold.cache.redis_client.store == {}
-
-
-def test_disabled_redis_does_not_read_chroma():
-    collection = MagicMock()
-    wf = make_retrieval(collection)
+def test_disabled_redis_does_not_version_the_index():
+    wf = make_retrieval()
     wf.cache.enabled = False
     assert wf._cache_version() is None
-    collection.get.assert_not_called()
+    wf.index.index_version.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_answer_is_cached_under_the_version_read_before_retrieval(mocker):
-    wf = make_retrieval(FakeCollection())
+    wf = make_retrieval()
     wf.neo4j_service.is_enabled.return_value = False
     mocker.patch.object(wf, "_cache_version", side_effect=["v1", "v2"])
-    mocker.patch.object(wf.chroma_service, "hybrid_search", create=True, side_effect=[
+    mocker.patch.object(wf.index, "search", new_callable=AsyncMock, side_effect=[
         [{"id": "a", "content": "c", "metadata": {}, "score": 0.1}],
         [{"id": "a", "content": "c", "metadata": {}, "score": 0.1}],
     ])

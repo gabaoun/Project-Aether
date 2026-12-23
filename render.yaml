@@ -17,14 +17,6 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      - key: CHROMA_API_KEY
-        sync: false
-      - key: CHROMA_TENANT
-        value: d229b721-6e42-4d8a-800d-54f2d56651a6
-      - key: CHROMA_DATABASE
-        value: RAGabaoun
-      - key: CHROMA_COLLECTION
-        value: project_aether_docs
       - key: REDIS_HOST
         sync: false
       - key: REDIS_PORT

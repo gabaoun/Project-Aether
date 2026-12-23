@@ -17,8 +17,8 @@ def mock_redis(mocker):
 
 @pytest.mark.asyncio
 async def test_retrieval_cache_hit(mocker):
-    mock_chroma = MagicMock()
-    wf = RetrievalWorkflow(chroma_service=mock_chroma, reranker=None)
+    mock_index = MagicMock()
+    wf = RetrievalWorkflow(index=mock_index, reranker=None)
     mock_ctx = MagicMock()
     
     # Mock cache hit
@@ -36,8 +36,8 @@ async def test_retrieval_cache_hit(mocker):
 
 @pytest.mark.asyncio
 async def test_retrieval_query_transformation(mocker):
-    mock_chroma = MagicMock()
-    wf = RetrievalWorkflow(chroma_service=mock_chroma, reranker=None)
+    mock_index = MagicMock()
+    wf = RetrievalWorkflow(index=mock_index, reranker=None)
     mock_ctx = MagicMock()
     
     # Mock cache miss
@@ -68,11 +68,11 @@ async def test_full_workflow_run_is_a_valid_event_graph(mocker):
     # even executes. This is exactly the class of bug that shipped
     # (StreamingStatusEvent declared in return-type unions but never
     # actually returned) without the tests above ever catching it.
-    mock_chroma = MagicMock()
-    mock_chroma.hybrid_search = AsyncMock(return_value=[
+    mock_index = MagicMock()
+    mock_index.search = AsyncMock(return_value=[
         {"id": "doc1_chunk_0", "content": "Gabriel has C++ experience.", "metadata": {}, "score": 0.1},
     ])
-    wf = RetrievalWorkflow(chroma_service=mock_chroma, reranker=None)
+    wf = RetrievalWorkflow(index=mock_index, reranker=None)
 
     mock_llm_response = MagicMock()
     mock_llm_response.text = "YES - Gabriel has C++ experience."
@@ -88,11 +88,11 @@ async def test_full_workflow_run_is_a_valid_event_graph(mocker):
 
 @pytest.mark.asyncio
 async def test_rate_limited_answer_is_detectable_from_workflow_run(mocker):
-    mock_chroma = MagicMock()
-    mock_chroma.hybrid_search = AsyncMock(return_value=[
+    mock_index = MagicMock()
+    mock_index.search = AsyncMock(return_value=[
         {"id": "d_0", "content": "text", "metadata": {}, "score": 0.1},
     ])
-    wf = RetrievalWorkflow(chroma_service=mock_chroma, reranker=None)
+    wf = RetrievalWorkflow(index=mock_index, reranker=None)
     mocker.patch.object(wf.cache, 'get_cache', return_value=None)
     mocker.patch.object(wf.llm, 'acomplete', AsyncMock(side_effect=LLMRateLimitError("quota")))
     mocker.patch.object(wf.helper_llm, 'acomplete', AsyncMock(return_value=MagicMock(text="YES")))

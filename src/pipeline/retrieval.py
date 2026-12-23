@@ -23,8 +23,8 @@ from tenacity import (
 
 from src.config.settings import settings
 from src.models.exceptions import RetrievalException
-from src.services.chroma import ChromaService
 from src.services.llm import LLMRateLimitError, build_llm
+from src.services.local_index import LocalIndex
 from src.services.neo4j import Neo4jService
 from src.services.redis import SemanticCache
 from src.utils.logger import logger
@@ -58,13 +58,13 @@ class RelevanceJudgedEvent(Event):
 
 class RetrievalWorkflow(Workflow):
     """
-    Workflow for RAG retrieval with query transformation, reranking, and cache checks using Chroma Cloud.      
+    Workflow for RAG retrieval with query transformation, reranking, and cache checks over the portfolio index.      
     """
-    def __init__(self, chroma_service: ChromaService, neo4j_service: Neo4jService | None = None, reranker=None, **kwargs: Any) -> None:
+    def __init__(self, index: LocalIndex, neo4j_service: Neo4jService | None = None, reranker=None, **kwargs: Any) -> None:
         # Room for a Gemini timeout (20s) followed by the Groq fallback (25s).
         kwargs.setdefault("timeout", 75.0)
         super().__init__(**kwargs)
-        self.chroma_service = chroma_service
+        self.index = index
         self.neo4j_service = neo4j_service or Neo4jService()
         self.llm = build_llm("openai/gpt-oss-120b")
         # HyDE, judgment and rewrite run on a smaller model so they don't eat
@@ -79,9 +79,7 @@ class RetrievalWorkflow(Workflow):
         """Changes when the index, models, prompts or answer settings change. None skips the cache."""
         if not self.cache.enabled:
             return None
-        index_version = self.chroma_service.index_version()
-        if index_version is None:
-            return None
+        index_version = self.index.index_version()
         parts = (
             index_version,
             _PIPELINE_VERSION,
@@ -162,7 +160,7 @@ class RetrievalWorkflow(Workflow):
 
     @step
     async def retrieve_context(self, ctx: Context, ev: QueryTransformedEvent) -> ContextRetrievedEvent:
-        ctx.write_event_to_stream(StreamingStatusEvent(status="Retrieving context from Chroma Cloud..."))
+        ctx.write_event_to_stream(StreamingStatusEvent(status="Retrieving context from the portfolio..."))
 
         # The reranker needs a wide candidate set; without it every result goes
         # straight into the answer prompt.
@@ -172,7 +170,7 @@ class RetrievalWorkflow(Workflow):
             s for s in ev.query_bundle.embedding_strs if not s.strip().startswith("N/A")
         )
         with stage_timer("vector_search") as fields:
-            results = await self.chroma_service.hybrid_search(search_text, n_results=n_results)
+            results = await self.index.search(search_text, n_results=n_results)
             fields["results"] = len(results)
 
         from llama_index.core.schema import TextNode

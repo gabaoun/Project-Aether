@@ -1,5 +1,3 @@
-import hashlib
-import time
 import uuid
 from typing import Any
 
@@ -15,7 +13,6 @@ from src.utils.logger import logger
 
 # Records per read or write request, kept small for hosted request limits.
 _BATCH_SIZE = 300
-_VERSION_TTL_SECONDS = 60.0
 
 
 def _source_of(chunk_id: str, metadata: dict[str, Any]) -> str:
@@ -31,9 +28,6 @@ def _source_of(chunk_id: str, metadata: dict[str, Any]) -> str:
 
 
 class ChromaService:
-    _version: str | None = None
-    _version_read_at: float | None = None
-
     def __init__(self):
         # Chroma Cloud requires CloudClient specifically - it handles the
         # real auth scheme (x-chroma-token) and HTTPS routing internally.
@@ -141,23 +135,6 @@ class ChromaService:
             metadatas = page.get("metadatas") or [{}] * len(ids)
             chunks.update((i, dict(m or {})) for i, m in zip(ids, metadatas))
             offset += len(ids)
-
-    def index_version(self) -> str | None:
-        """
-        Fingerprint of the indexed chunk ids. Node ids are random per ingestion
-        run, so this changes on every reingestion, whichever machine ran it.
-        Read at most once per _VERSION_TTL_SECONDS. If Chroma fails, returns the
-        last known value (None if there is none).
-        """
-        now = time.monotonic()
-        if self._version_read_at is None or now - self._version_read_at >= _VERSION_TTL_SECONDS:
-            self._version_read_at = now
-            try:
-                ids = sorted(self._list_chunks(self.get_collection()))
-                self._version = hashlib.sha256("\n".join(ids).encode()).hexdigest()[:16]
-            except Exception as e:  # noqa: BLE001 - the cache is optional, a failure here must not fail the query
-                logger.warning(f"Could not read the index version: {e}")
-        return self._version
 
     def _build_chunks(
         self, documents: list[dict[str, Any]]
