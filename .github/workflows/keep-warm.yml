@@ -1,0 +1,25 @@
+name: Keep Render Warm
+
+on:
+  schedule:
+    # Every 14 minutes, Mon-Fri, 11:00-22:59 UTC (08:00-19:59 BRT / EU afternoons).
+    # Keeps the free Render instance warm (~260h/month, well within the 750h/month limit).
+    - cron: '*/14 11-22 * * 1-5'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-warm
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping health endpoint
+        run: |
+          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 90 https://project-aether-izd2.onrender.com/health)
+          echo "GET /health -> HTTP ${status}"
+          test "${status}" -ge 200 -a "${status}" -lt 300
